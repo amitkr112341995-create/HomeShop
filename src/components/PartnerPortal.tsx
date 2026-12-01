@@ -1,0 +1,783 @@
+import React, { useMemo, useState } from 'react';
+import {
+  BadgeCheck,
+  Check,
+  CheckCircle2,
+  Copy,
+  Factory,
+  ImagePlus,
+  LogOut,
+  PackagePlus,
+  ShoppingBag,
+  Trash2,
+  Users,
+} from 'lucide-react';
+import {
+  Order,
+  PRODUCT_CATEGORIES,
+  PartnerAccount,
+  PartnerRole,
+  Product,
+  ProductCategory,
+} from '../types';
+import {
+  calculateListingPrice,
+  formatINR,
+  getAppDiscountPercent,
+  maskMobileNumber,
+  maskUpiId,
+} from '../utils/pricing';
+import { ParsedShareResult } from '../utils/smartLinkParser';
+import { ProductIllustration, SVG_PRESET_KEYS } from './ProductIllustration';
+import { SmartPasteBox } from './SmartPasteBox';
+
+interface PartnerPortalProps {
+  partners: PartnerAccount[];
+  activePartnerId: string | null;
+  products: Product[];
+  orders: Order[];
+  markupPercent: number;
+  onSelectPartner: (partnerId: string | null) => void;
+  onCreatePartner: (partner: PartnerAccount) => void;
+  onPublishProduct: (product: Product) => void;
+  onDeleteProduct: (productId: string) => void;
+  onBackToStore: () => void;
+}
+
+export const PartnerPortal: React.FC<PartnerPortalProps> = ({
+  partners,
+  activePartnerId,
+  products,
+  orders,
+  markupPercent,
+  onSelectPartner,
+  onCreatePartner,
+  onPublishProduct,
+  onDeleteProduct,
+  onBackToStore,
+}) => {
+  const activePartner = useMemo(
+    () => partners.find((p) => p.id === activePartnerId) || null,
+    [partners, activePartnerId]
+  );
+
+  // Registration Form State
+  const [role, setRole] = useState<PartnerRole>('reseller');
+  const [fullName, setFullName] = useState('');
+  const [businessName, setBusinessName] = useState('');
+  const [mobile, setMobile] = useState('');
+  const [city, setCity] = useState('');
+  const [upiId, setUpiId] = useState('');
+  const [gstOrBrand, setGstOrBrand] = useState('');
+  const [regError, setRegError] = useState('');
+
+  // Partner Listing State
+  const [title, setTitle] = useState('');
+  const [category, setCategory] =
+    useState<Exclude<ProductCategory, 'All'>>('Electronics');
+  const [imageUrl, setImageUrl] = useState('svg:earbuds');
+  const [basePrice, setBasePrice] = useState('550');
+  const [sourceLink, setSourceLink] = useState('');
+  const [stockQty, setStockQty] = useState('35');
+  const [description, setDescription] = useState('');
+  const [publishMsg, setPublishMsg] = useState('');
+  const [publishError, setPublishError] = useState('');
+  const [copiedId, setCopiedId] = useState(false);
+
+  const handleRegisterPartner = (e: React.FormEvent) => {
+    e.preventDefault();
+    setRegError('');
+
+    if (!fullName.trim() || fullName.trim().length < 2) {
+      setRegError('Please enter your full name.');
+      return;
+    }
+    if (!businessName.trim() || businessName.trim().length < 2) {
+      setRegError(
+        role === 'manufacturer'
+          ? 'Please enter your Factory or Brand name.'
+          : 'Please enter your Reseller Store name.'
+      );
+      return;
+    }
+    if (!/^[6-9]\d{9}$/.test(mobile.trim())) {
+      setRegError('Please enter a valid 10-digit mobile number.');
+      return;
+    }
+    if (!city.trim()) {
+      setRegError('Please enter your city.');
+      return;
+    }
+
+    const prefix = role === 'manufacturer' ? 'HS-MFG' : 'HS-RES';
+    const generatedId = `${prefix}-${Math.floor(1000 + Math.random() * 9000)}`;
+
+    const newPartner: PartnerAccount = {
+      id: generatedId,
+      role,
+      fullName: fullName.trim(),
+      businessName: businessName.trim(),
+      mobile: maskMobileNumber(mobile.trim()),
+      city: city.trim(),
+      upiId: upiId.trim().includes('@') ? maskUpiId(upiId.trim()) : 'Not linked',
+      gstOrBrand: gstOrBrand.trim() || undefined,
+      status: 'Active',
+      createdAt: new Date().toISOString(),
+    };
+
+    onCreatePartner(newPartner);
+    setFullName('');
+    setBusinessName('');
+    setMobile('');
+    setCity('');
+    setUpiId('');
+    setGstOrBrand('');
+  };
+
+  const handleSmartAutoFillResult = (parsed: ParsedShareResult) => {
+    if (parsed.title) setTitle(parsed.title);
+    setCategory(parsed.category);
+    if (parsed.product_link) setSourceLink(parsed.product_link);
+    if (parsed.supplier_base_price) {
+      setBasePrice(String(parsed.supplier_base_price));
+    }
+    if (!imageUrl.trim() || imageUrl.startsWith('svg:')) {
+      setImageUrl(parsed.suggested_image_url);
+    }
+  };
+
+  const handleGalleryUpload = (e: React.ChangeEvent<HTMLInputElement>) => {
+    const file = e.target.files?.[0];
+    if (!file) return;
+    const reader = new FileReader();
+    reader.onload = () => {
+      if (typeof reader.result === 'string') {
+        setImageUrl(reader.result);
+      }
+    };
+    reader.readAsDataURL(file);
+  };
+
+  const handlePublishPartnerProduct = (e: React.FormEvent) => {
+    e.preventDefault();
+    if (!activePartner) return;
+
+    setPublishError('');
+    setPublishMsg('');
+
+    const numericPrice = Math.round(Number(basePrice) || 0);
+    if (!title.trim() || title.trim().length < 3) {
+      setPublishError('Please enter a valid Product Title.');
+      return;
+    }
+    if (numericPrice <= 0) {
+      setPublishError('Please enter a valid Base Price (> ₹0).');
+      return;
+    }
+    if (activePartner.role === 'reseller' && !sourceLink.trim()) {
+      setPublishError(
+        'Resellers must include the Amazon, Flipkart, Meesho, or supplier product URL.'
+      );
+      return;
+    }
+
+    const newProduct: Product = {
+      id: `prod-partner-${Date.now()}`,
+      title: title.trim(),
+      category,
+      image_url: imageUrl.trim() || 'svg:organizer',
+      supplier_base_price: numericPrice,
+      product_link:
+        sourceLink.trim() ||
+        `https://homeshop.in/manufacturer/${activePartner.id.toLowerCase()}`,
+      stock_quantity: Math.max(1, Number(stockQty) || 25),
+      rating: 4.8,
+      reviews_count: 1,
+      description:
+        description.trim() ||
+        `${title.trim()} — Listed by ${activePartner.businessName} (${activePartner.id}).`,
+      created_at: new Date().toISOString(),
+      seller_id: activePartner.id,
+      seller_role: activePartner.role,
+      seller_name: activePartner.businessName,
+    };
+
+    onPublishProduct(newProduct);
+    setTitle('');
+    setSourceLink('');
+    setDescription('');
+    setPublishMsg(
+      `"${newProduct.title}" is now live on HomeShop under ${activePartner.id}!`
+    );
+    window.setTimeout(() => setPublishMsg(''), 4000);
+  };
+
+  // Partner-specific products & orders
+  const partnerProducts = useMemo(() => {
+    if (!activePartner) return [];
+    return products.filter((p) => p.seller_id === activePartner.id);
+  }, [products, activePartner]);
+
+  const partnerOrders = useMemo(() => {
+    if (!activePartner) return [];
+    const prodIds = new Set(partnerProducts.map((p) => p.id));
+    return orders.filter(
+      (o) =>
+        o.reseller_id === activePartner.id ||
+        o.items.some((item) => prodIds.has(item.productId))
+    );
+  }, [orders, partnerProducts, activePartner]);
+
+  // If no active partner selected -> Show Registration & Quick ID Login Cards
+  if (!activePartner) {
+    return (
+      <div className="space-y-6 pb-24 lg:pb-12">
+        <section className="bg-navy-900 text-white rounded-2xl p-5 sm:p-7 flex flex-col sm:flex-row sm:items-center justify-between gap-4">
+          <div className="space-y-1.5 max-w-2xl">
+            <span className="text-xs font-bold text-orange-300 uppercase tracking-wide">
+              HomeShop Seller &amp; Partner Program
+            </span>
+            <h1 className="text-xl sm:text-2xl font-extrabold">
+              Become a Reseller or Manufacturer on HomeShop
+            </h1>
+            <p className="text-xs sm:text-sm text-white/80">
+              Create your unique Partner ID in seconds: resell Amazon, Flipkart &amp; Meesho products with a Reseller ID, or list factory-direct goods with a Manufacturer ID.
+            </p>
+          </div>
+          <button
+            type="button"
+            onClick={onBackToStore}
+            className="px-4 py-2.5 rounded-xl bg-white text-navy-900 hover:bg-orange-50 text-xs font-bold shrink-0 self-start sm:self-auto cursor-pointer"
+          >
+            Back to Store
+          </button>
+        </section>
+
+        <div className="grid grid-cols-1 lg:grid-cols-5 gap-6">
+          {/* Registration Form */}
+          <form
+            onSubmit={handleRegisterPartner}
+            className="lg:col-span-3 bg-white border border-slate-200 rounded-2xl p-5 sm:p-6 space-y-5"
+          >
+            <h2 className="text-lg font-bold text-navy-900">
+              Create New Reseller / Manufacturer ID
+            </h2>
+
+            {/* Role Selector */}
+            <div className="grid grid-cols-1 sm:grid-cols-2 gap-3">
+              <button
+                type="button"
+                onClick={() => setRole('reseller')}
+                className={`p-4 rounded-2xl border text-left transition-colors cursor-pointer ${
+                  role === 'reseller'
+                    ? 'border-orange-500 bg-orange-50/70'
+                    : 'border-slate-200 hover:border-slate-300'
+                }`}
+              >
+                <div className="flex items-center gap-2 font-bold text-sm text-navy-900">
+                  <Users className="w-4 h-4 text-orange-500" />
+                  <span>Become a Reseller</span>
+                </div>
+                <p className="text-xs text-slate-600 mt-1">
+                  Get a <span className="font-mono font-semibold">HS-RES</span> ID &amp; sell Amazon, Flipkart, or Meesho items on HomeShop.
+                </p>
+              </button>
+
+              <button
+                type="button"
+                onClick={() => setRole('manufacturer')}
+                className={`p-4 rounded-2xl border text-left transition-colors cursor-pointer ${
+                  role === 'manufacturer'
+                    ? 'border-navy-900 bg-slate-100/80'
+                    : 'border-slate-200 hover:border-slate-300'
+                }`}
+              >
+                <div className="flex items-center gap-2 font-bold text-sm text-navy-900">
+                  <Factory className="w-4 h-4 text-navy-900" />
+                  <span>Become a Manufacturer</span>
+                </div>
+                <p className="text-xs text-slate-600 mt-1">
+                  Get a <span className="font-mono font-semibold">HS-MFG</span> ID &amp; list your own factory-direct products.
+                </p>
+              </button>
+            </div>
+
+            <div className="grid grid-cols-1 sm:grid-cols-2 gap-3.5">
+              <div>
+                <label className="block text-xs font-semibold text-slate-700 mb-1">
+                  Full Name
+                </label>
+                <input
+                  type="text"
+                  value={fullName}
+                  onChange={(e) => setFullName(e.target.value)}
+                  placeholder="e.g. Amit Kumar"
+                  className="w-full h-11 px-3 rounded-xl border border-slate-200 text-sm focus:border-orange-500 focus:outline-none"
+                />
+              </div>
+
+              <div>
+                <label className="block text-xs font-semibold text-slate-700 mb-1">
+                  {role === 'manufacturer'
+                    ? 'Factory / Brand Name'
+                    : 'Reseller Store Name'}
+                </label>
+                <input
+                  type="text"
+                  value={businessName}
+                  onChange={(e) => setBusinessName(e.target.value)}
+                  placeholder={
+                    role === 'manufacturer'
+                      ? 'e.g. Bharat Kitchen Industries'
+                      : 'e.g. SmartDeals Reseller Hub'
+                  }
+                  className="w-full h-11 px-3 rounded-xl border border-slate-200 text-sm focus:border-orange-500 focus:outline-none"
+                />
+              </div>
+
+              <div>
+                <label className="block text-xs font-semibold text-slate-700 mb-1">
+                  Mobile Number
+                </label>
+                <input
+                  type="tel"
+                  maxLength={10}
+                  value={mobile}
+                  onChange={(e) => setMobile(e.target.value.replace(/\D/g, ''))}
+                  placeholder="10-digit mobile"
+                  className="w-full h-11 px-3 rounded-xl border border-slate-200 text-sm tabular-nums focus:border-orange-500 focus:outline-none"
+                />
+              </div>
+
+              <div>
+                <label className="block text-xs font-semibold text-slate-700 mb-1">
+                  City
+                </label>
+                <input
+                  type="text"
+                  value={city}
+                  onChange={(e) => setCity(e.target.value)}
+                  placeholder="e.g. Surat / Delhi / Bengaluru"
+                  className="w-full h-11 px-3 rounded-xl border border-slate-200 text-sm focus:border-orange-500 focus:outline-none"
+                />
+              </div>
+
+              <div>
+                <label className="block text-xs font-semibold text-slate-700 mb-1">
+                  Payout UPI ID (For Profit Settlement)
+                </label>
+                <input
+                  type="text"
+                  value={upiId}
+                  onChange={(e) => setUpiId(e.target.value)}
+                  placeholder="name@upi or mobile@ybl"
+                  className="w-full h-11 px-3 rounded-xl border border-slate-200 text-sm focus:border-orange-500 focus:outline-none"
+                />
+              </div>
+
+              {role === 'manufacturer' && (
+                <div>
+                  <label className="block text-xs font-semibold text-slate-700 mb-1">
+                    GSTIN / Brand Trademark (Optional)
+                  </label>
+                  <input
+                    type="text"
+                    value={gstOrBrand}
+                    onChange={(e) => setGstOrBrand(e.target.value.toUpperCase())}
+                    placeholder="e.g. 07AABCA1234F1Z5"
+                    className="w-full h-11 px-3 rounded-xl border border-slate-200 text-sm font-mono uppercase focus:border-orange-500 focus:outline-none"
+                  />
+                </div>
+              )}
+            </div>
+
+            {regError && (
+              <p className="text-xs font-semibold text-rose-600 bg-rose-50 border border-rose-200 rounded-xl px-3.5 py-2.5">
+                {regError}
+              </p>
+            )}
+
+            <button
+              type="submit"
+              className="w-full h-12 rounded-xl bg-orange-500 hover:bg-orange-600 text-white font-bold text-sm shadow-sm transition-colors cursor-pointer"
+            >
+              {role === 'manufacturer'
+                ? 'Generate Manufacturer ID & Start Listing'
+                : 'Generate Reseller ID & Start Selling'}
+            </button>
+          </form>
+
+          {/* Existing Partner Quick-Switch List */}
+          <div className="lg:col-span-2 bg-white border border-slate-200 rounded-2xl p-5 space-y-4 h-fit">
+            <div>
+              <h2 className="text-base font-bold text-navy-900">
+                Existing Partner IDs (1-Tap Open)
+              </h2>
+              <p className="text-xs text-slate-500 mt-0.5">
+                Switch directly into any registered Reseller or Manufacturer workspace without re-entering a PIN.
+              </p>
+            </div>
+
+            <div className="space-y-3">
+              {partners.map((p) => (
+                <button
+                  key={p.id}
+                  type="button"
+                  onClick={() => onSelectPartner(p.id)}
+                  className="w-full text-left p-3.5 rounded-xl border border-slate-200 hover:border-orange-500 bg-slate-50/70 hover:bg-orange-50/40 transition-colors cursor-pointer space-y-1"
+                >
+                  <div className="flex items-center justify-between gap-2">
+                    <span className="font-mono text-xs font-extrabold text-navy-900">
+                      {p.id}
+                    </span>
+                    <span
+                      className={`text-[10px] font-bold px-2 py-0.5 rounded-md ${
+                        p.role === 'manufacturer'
+                          ? 'bg-navy-900 text-white'
+                          : 'bg-orange-500 text-white'
+                      }`}
+                    >
+                      {p.role === 'manufacturer' ? 'Manufacturer' : 'Reseller'}
+                    </span>
+                  </div>
+                  <p className="text-sm font-bold text-navy-900">
+                    {p.businessName}
+                  </p>
+                  <p className="text-xs text-slate-500">
+                    {p.fullName} · {p.city}
+                  </p>
+                </button>
+              ))}
+            </div>
+          </div>
+        </div>
+      </div>
+    );
+  }
+
+  // Active Partner Workspace (Reseller or Manufacturer)
+  const numericBase = Math.max(0, Number(basePrice) || 0);
+  const previewListing = calculateListingPrice(numericBase, markupPercent);
+  const previewDiscount = getAppDiscountPercent(previewListing);
+  const previewCustomerFinal = Math.max(
+    0,
+    previewListing - Math.round((previewListing * previewDiscount) / 100)
+  );
+  const previewProfit = previewCustomerFinal - numericBase;
+
+  return (
+    <div className="space-y-6 pb-24 lg:pb-12">
+      {/* Partner Banner */}
+      <section className="bg-navy-900 text-white rounded-2xl p-5 sm:p-6 flex flex-col sm:flex-row sm:items-center justify-between gap-4">
+        <div className="space-y-1">
+          <div className="flex items-center gap-2 text-xs text-orange-300 font-semibold">
+            <BadgeCheck className="w-4 h-4 text-emerald-400" />
+            <span>
+              {activePartner.role === 'manufacturer'
+                ? 'Verified Manufacturer Account'
+                : 'Verified Reseller Account'}
+            </span>
+            <span aria-hidden="true">·</span>
+            <span className="font-mono font-bold text-white">
+              {activePartner.id}
+            </span>
+          </div>
+          <h1 className="text-xl sm:text-2xl font-extrabold">
+            {activePartner.businessName}
+          </h1>
+          <p className="text-xs text-white/75">
+            {activePartner.fullName} · {activePartner.city} · Payout UPI:{' '}
+            {activePartner.upiId}
+          </p>
+        </div>
+
+        <div className="flex flex-wrap items-center gap-2">
+          <button
+            type="button"
+            onClick={async () => {
+              try {
+                await navigator.clipboard.writeText(activePartner.id);
+              } catch {
+                // ignore
+              }
+              setCopiedId(true);
+              window.setTimeout(() => setCopiedId(false), 1800);
+            }}
+            className="px-3.5 py-2 rounded-xl bg-white/10 hover:bg-white/20 text-xs font-semibold flex items-center gap-1.5 cursor-pointer"
+          >
+            {copiedId ? (
+              <Check className="w-3.5 h-3.5 text-emerald-400" />
+            ) : (
+              <Copy className="w-3.5 h-3.5" />
+            )}
+            <span>{copiedId ? 'Copied ID' : `Copy ${activePartner.id}`}</span>
+          </button>
+
+          <button
+            type="button"
+            onClick={() => onSelectPartner(null)}
+            className="px-3.5 py-2 rounded-xl bg-orange-500 hover:bg-orange-600 text-xs font-semibold flex items-center gap-1.5 cursor-pointer"
+          >
+            <LogOut className="w-3.5 h-3.5" />
+            <span>Switch Partner ID</span>
+          </button>
+        </div>
+      </section>
+
+      <div className="grid grid-cols-1 lg:grid-cols-3 gap-6">
+        {/* Listing Form */}
+        <form
+          onSubmit={handlePublishPartnerProduct}
+          className="lg:col-span-2 bg-white border border-slate-200 rounded-2xl p-5 sm:p-6 space-y-5"
+        >
+          <div>
+            <h2 className="text-lg font-bold text-navy-900 flex items-center gap-2">
+              <PackagePlus className="w-5 h-5 text-orange-500" />
+              <span>
+                {activePartner.role === 'manufacturer'
+                  ? 'List Your Manufactured Product Directly'
+                  : 'List External Product (Amazon / Flipkart / Meesho)'}
+              </span>
+            </h2>
+            <p className="text-xs text-slate-500 mt-0.5">
+              {activePartner.role === 'manufacturer'
+                ? 'Set your wholesale factory price; HomeShop applies retail markup and publishes directly to customers.'
+                : 'Paste any link or share text from 50+ shopping apps below to auto-fill and sell on HomeShop.'}
+            </p>
+          </div>
+
+          {activePartner.role === 'reseller' && (
+            <SmartPasteBox onAutoFill={handleSmartAutoFillResult} />
+          )}
+
+          <div className="grid grid-cols-1 sm:grid-cols-2 gap-4">
+            <div className="sm:col-span-2">
+              <label className="block text-xs font-semibold text-slate-700 mb-1">
+                Product Title
+              </label>
+              <input
+                type="text"
+                value={title}
+                onChange={(e) => setTitle(e.target.value)}
+                placeholder="Enter product name"
+                className="w-full h-11 px-3.5 rounded-xl border border-slate-200 text-sm focus:border-orange-500 focus:outline-none"
+              />
+            </div>
+
+            <div>
+              <label className="block text-xs font-semibold text-slate-700 mb-1">
+                Category
+              </label>
+              <select
+                value={category}
+                onChange={(e) =>
+                  setCategory(e.target.value as Exclude<ProductCategory, 'All'>)
+                }
+                className="w-full h-11 px-3 rounded-xl border border-slate-200 bg-white text-sm focus:border-orange-500 focus:outline-none"
+              >
+                {PRODUCT_CATEGORIES.map((cat) => (
+                  <option key={cat} value={cat}>
+                    {cat}
+                  </option>
+                ))}
+              </select>
+            </div>
+
+            <div>
+              <label className="block text-xs font-semibold text-slate-700 mb-1">
+                {activePartner.role === 'manufacturer'
+                  ? 'Factory Wholesale Price (₹)'
+                  : 'Supplier Base Price (₹)'}
+              </label>
+              <input
+                type="number"
+                min={1}
+                value={basePrice}
+                onChange={(e) => setBasePrice(e.target.value)}
+                className="w-full h-11 px-3.5 rounded-xl border border-slate-200 text-sm font-bold tabular-nums focus:border-orange-500 focus:outline-none"
+              />
+            </div>
+
+            <div>
+              <label className="block text-xs font-semibold text-slate-700 mb-1">
+                Stock Quantity
+              </label>
+              <input
+                type="number"
+                min={1}
+                value={stockQty}
+                onChange={(e) => setStockQty(e.target.value)}
+                className="w-full h-11 px-3.5 rounded-xl border border-slate-200 text-sm tabular-nums focus:border-orange-500 focus:outline-none"
+              />
+            </div>
+
+            <div>
+              <label className="block text-xs font-semibold text-slate-700 mb-1">
+                {activePartner.role === 'manufacturer'
+                  ? 'Catalog / Reference Link (Optional)'
+                  : 'Amazon / Flipkart / Meesho Link'}
+              </label>
+              <input
+                type="url"
+                value={sourceLink}
+                onChange={(e) => setSourceLink(e.target.value)}
+                placeholder="https://..."
+                className="w-full h-11 px-3.5 rounded-xl border border-slate-200 text-sm focus:border-orange-500 focus:outline-none"
+              />
+            </div>
+          </div>
+
+          <div className="space-y-2">
+            <label className="block text-xs font-semibold text-slate-700">
+              Product Image (URL, Gallery Upload, or Built-in SVG)
+            </label>
+            <div className="flex flex-col sm:flex-row gap-2">
+              <input
+                type="text"
+                value={imageUrl}
+                onChange={(e) => setImageUrl(e.target.value)}
+                className="flex-1 h-11 px-3.5 rounded-xl border border-slate-200 text-sm focus:border-orange-500 focus:outline-none"
+              />
+              <label className="h-11 px-4 rounded-xl bg-navy-900 text-white text-xs font-semibold flex items-center justify-center gap-2 cursor-pointer">
+                <ImagePlus className="w-4 h-4" />
+                <span>Upload Photo</span>
+                <input
+                  type="file"
+                  accept="image/*"
+                  onChange={handleGalleryUpload}
+                  className="sr-only"
+                />
+              </label>
+            </div>
+            <div className="flex items-center gap-1.5 overflow-x-auto no-scrollbar">
+              {SVG_PRESET_KEYS.slice(0, 8).map((preset) => (
+                <button
+                  key={preset.key}
+                  type="button"
+                  onClick={() => setImageUrl(preset.key)}
+                  className={`px-2.5 py-1 rounded-lg text-[11px] font-medium whitespace-nowrap shrink-0 cursor-pointer ${
+                    imageUrl === preset.key
+                      ? 'bg-orange-500 text-white'
+                      : 'bg-slate-100 text-slate-600'
+                  }`}
+                >
+                  {preset.key}
+                </button>
+              ))}
+            </div>
+          </div>
+
+          <div>
+            <label className="block text-xs font-semibold text-slate-700 mb-1">
+              Product Description
+            </label>
+            <textarea
+              rows={2}
+              value={description}
+              onChange={(e) => setDescription(e.target.value)}
+              placeholder="Specs, warranty, size, or packaging details..."
+              className="w-full p-3 rounded-xl border border-slate-200 text-sm focus:border-orange-500 focus:outline-none"
+            />
+          </div>
+
+          {publishError && (
+            <p className="text-xs font-semibold text-rose-600 bg-rose-50 border border-rose-200 rounded-xl px-3.5 py-2.5">
+              {publishError}
+            </p>
+          )}
+          {publishMsg && (
+            <p className="text-xs font-semibold text-emerald-700 bg-emerald-50 border border-emerald-200 rounded-xl px-3.5 py-2.5 flex items-center gap-1.5">
+              <CheckCircle2 className="w-4 h-4" />
+              <span>{publishMsg}</span>
+            </p>
+          )}
+
+          <button
+            type="submit"
+            className="w-full h-12 rounded-xl bg-orange-500 hover:bg-orange-600 text-white font-bold text-sm transition-colors cursor-pointer"
+          >
+            Publish to HomeShop Storefront
+          </button>
+        </form>
+
+        {/* Partner Margin Preview & Listed Items */}
+        <div className="space-y-5">
+          <div className="bg-white border border-slate-200 rounded-2xl p-5 space-y-3">
+            <h3 className="text-sm font-bold text-navy-900">
+              Pricing &amp; Margin Preview
+            </h3>
+            <div className="aspect-[4/3] rounded-xl overflow-hidden border border-slate-200 bg-slate-50">
+              <ProductIllustration
+                imageUrl={imageUrl}
+                title={title || 'Preview'}
+              />
+            </div>
+            <div className="space-y-1.5 text-xs">
+              <div className="flex justify-between text-slate-600">
+                <span>Base Cost</span>
+                <span className="font-bold tabular-nums text-navy-900">
+                  {formatINR(numericBase)}
+                </span>
+              </div>
+              <div className="flex justify-between text-slate-600">
+                <span>Store Listing (+{markupPercent}%)</span>
+                <span className="font-bold tabular-nums text-navy-900">
+                  {formatINR(previewListing)}
+                </span>
+              </div>
+              <div className="flex justify-between text-emerald-700 font-bold pt-1 border-t border-slate-100">
+                <span>Est. Margin / Sale</span>
+                <span className="tabular-nums">+{formatINR(previewProfit)}</span>
+              </div>
+            </div>
+          </div>
+
+          <div className="bg-white border border-slate-200 rounded-2xl p-5 space-y-3">
+            <div className="flex items-center justify-between">
+              <h3 className="text-sm font-bold text-navy-900 flex items-center gap-1.5">
+                <ShoppingBag className="w-4 h-4 text-orange-500" />
+                <span>My Listed Items ({partnerProducts.length})</span>
+              </h3>
+              <span className="text-xs font-semibold text-emerald-700">
+                {partnerOrders.length} Orders
+              </span>
+            </div>
+
+            {partnerProducts.length === 0 ? (
+              <p className="text-xs text-slate-500">
+                No products listed under {activePartner.id} yet.
+              </p>
+            ) : (
+              <ul className="space-y-2 max-h-60 overflow-y-auto">
+                {partnerProducts.map((prod) => (
+                  <li
+                    key={prod.id}
+                    className="p-2.5 rounded-xl bg-slate-50 border border-slate-200 flex items-center justify-between gap-2 text-xs"
+                  >
+                    <div className="min-w-0">
+                      <p className="font-semibold text-navy-900 truncate">
+                        {prod.title}
+                      </p>
+                      <p className="text-slate-500">
+                        Base: {formatINR(prod.supplier_base_price)} · Stock:{' '}
+                        {prod.stock_quantity}
+                      </p>
+                    </div>
+                    <button
+                      type="button"
+                      onClick={() => onDeleteProduct(prod.id)}
+                      aria-label={`Delete ${prod.title}`}
+                      className="w-7 h-7 rounded-lg hover:bg-rose-50 text-slate-400 hover:text-rose-600 flex items-center justify-center shrink-0 cursor-pointer"
+                    >
+                      <Trash2 className="w-3.5 h-3.5" />
+                    </button>
+                  </li>
+                ))}
+              </ul>
+            )}
+          </div>
+        </div>
+      </div>
+    </div>
+  );
+};
