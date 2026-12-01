@@ -1,0 +1,12 @@
+{
+  "appId": "com.homeshop.app",
+  "appName": "HomeShop",
+  "webDir": "dist",
+  "android": {
+    "allowMixedContent": true,
+    "backgroundColor": "#0F1B4C"
+  },
+  "server": {
+    "androidScheme": "https"
+  }
+}
