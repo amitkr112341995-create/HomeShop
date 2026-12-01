@@ -1,6 +1,6 @@
 import React, { useEffect, useMemo, useState } from 'react';
 import { AnimatePresence, motion } from 'motion/react';
-import { ChevronLeft, ChevronRight, Clock, Sparkles, Tag, Truck } from 'lucide-react';
+import { ChevronLeft, ChevronRight, Clock, Tag, Truck } from 'lucide-react';
 import { ProductCategory } from '../types';
 
 interface TimeBannerProps {
@@ -119,61 +119,43 @@ export const TimeBanner: React.FC<TimeBannerProps> = ({ onSelectCategory }) => {
   return (
     <section
       aria-label="Time-based animated advertisement banner"
-      className="relative overflow-hidden rounded-2xl border border-navy-900/10 shadow-sm"
+      className="relative overflow-hidden rounded-xl sm:rounded-2xl border border-navy-900/10 shadow-xs w-full"
     >
       <div
-        className={`relative bg-gradient-to-r ${current.bgClass} text-white px-4 py-3.5 sm:px-7 sm:py-5 transition-colors duration-500`}
+        className={`relative bg-gradient-to-r ${current.bgClass} text-white px-3 py-2 sm:px-6 sm:py-4 transition-colors duration-500`}
       >
         <AnimatePresence mode="wait">
           <motion.div
             key={current.id}
-            initial={{ opacity: 0, x: 24 }}
+            initial={{ opacity: 0, x: 14 }}
             animate={{ opacity: 1, x: 0 }}
-            exit={{ opacity: 0, x: -24 }}
-            transition={{ duration: 0.35, ease: 'easeOut' }}
-            className="flex flex-col sm:flex-row sm:items-center sm:justify-between gap-3"
+            exit={{ opacity: 0, x: -14 }}
+            transition={{ duration: 0.3, ease: 'easeOut' }}
+            className="flex items-center justify-between gap-2 sm:gap-4 min-w-0"
           >
-            <div className="max-w-2xl space-y-1">
-              <div className="flex items-center gap-2 text-[11px] font-medium text-orange-200">
-                <IconComp className="w-3.5 h-3.5 shrink-0" />
-                <span>{current.tag}</span>
-                <span aria-hidden="true">·</span>
-                <span className="inline-flex items-center gap-1">
-                  <Sparkles className="w-3 h-3" /> HomeShop Direct
-                </span>
+            <div className="min-w-0 flex-1 space-y-0.5">
+              <div className="flex items-center gap-1.5 text-[10px] sm:text-[11px] font-medium text-orange-200 truncate">
+                <IconComp className="w-3 h-3 shrink-0" />
+                <span className="truncate">{current.tag}</span>
               </div>
 
-              <h1 className="text-base sm:text-xl lg:text-2xl font-bold tracking-tight leading-snug text-balance">
+              <h1 className="text-xs sm:text-lg lg:text-xl font-bold tracking-tight leading-snug line-clamp-1 sm:line-clamp-2">
                 {current.title}
               </h1>
 
-              <p className="hidden sm:block text-xs sm:text-sm text-white/85 leading-relaxed max-w-xl">
+              <p className="hidden sm:block text-xs text-white/85 leading-relaxed max-w-xl">
                 {current.subtitle}
               </p>
             </div>
 
-            <div className="flex items-center justify-between sm:justify-end gap-3 shrink-0">
+            <div className="flex items-center gap-2 shrink-0">
               <button
                 type="button"
                 onClick={() => onSelectCategory(current.category)}
-                className="px-3.5 py-2 sm:px-4 sm:py-2.5 rounded-xl bg-white text-navy-900 hover:bg-orange-50 font-semibold text-xs sm:text-sm shadow-xs transition-transform active:scale-[0.98] whitespace-nowrap cursor-pointer"
+                className="px-2.5 py-1.5 sm:px-4 sm:py-2 rounded-lg sm:rounded-xl bg-white text-navy-900 hover:bg-orange-50 font-semibold text-[10px] sm:text-xs shadow-xs transition-transform active:scale-[0.98] whitespace-nowrap cursor-pointer"
               >
                 {current.cta}
               </button>
-
-              <div className="flex sm:hidden items-center gap-1">
-                {slides.map((slide, idx) => (
-                  <button
-                    key={slide.id}
-                    type="button"
-                    aria-label={`Slide ${idx + 1}`}
-                    onClick={() => setActiveSlide(idx)}
-                    className={`h-1.5 rounded-full transition-all cursor-pointer ${
-                      idx === activeSlide ? 'w-5 bg-white' : 'w-1.5 bg-white/40'
-                    }`}
-                  />
-                ))}
-              </div>
             </div>
           </motion.div>
         </AnimatePresence>

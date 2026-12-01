@@ -99,6 +99,19 @@ const STOCK_PRESETS = [20, 35, 50, 100];
 
 function normalizeCategory(raw: string): Exclude<ProductCategory, 'All'> {
   const clean = (raw || '').trim().toLowerCase();
+  if (clean.includes('kid') || clean.includes('child')) return 'Kids';
+  if (clean.includes('jean') || clean.includes('denim')) return 'Jeans';
+  if (clean.includes('kurti') || clean.includes('kurta')) return 'Kurti';
+  if (clean.includes('night') || clean.includes('sleep') || clean.includes('pyjama'))
+    return 'Night Wear';
+  if (clean.includes('winter') || clean.includes('hoodie') || clean.includes('jacket'))
+    return 'Winter';
+  if (clean.includes('artific') || clean.includes('jewel') || clean.includes('kundan'))
+    return 'Artificial';
+  if (clean.includes('shirt')) return 'Shirt';
+  if (clean.includes('women') || clean.includes('ladies') || clean.includes('saree'))
+    return 'Women';
+  if (clean === 'men' || clean.includes('mens')) return 'Men';
   if (clean.includes('elect')) return 'Electronics';
   if (clean.includes('home') || clean.includes('kitchen')) return 'Home & Kitchen';
   if (clean.includes('fash') || clean.includes('bag') || clean.includes('shoe'))

@@ -235,13 +235,40 @@ function detectCategoryAndImage(text: string): {
   if (/\b(container|organizer|pantry|storage|fridge|jar|box|essential|daily)\b/.test(lower)) {
     return { category: 'Daily Essentials', image: 'svg:organizer' };
   }
+  if (/\b(kid|kids|baby|boy|girl|toddler|children|romper|frock)\b/.test(lower)) {
+    return { category: 'Kids', image: 'svg:kids' };
+  }
+  if (/\b(jeans|denim|trouser|chinos|jogger)\b/.test(lower)) {
+    return { category: 'Jeans', image: 'svg:jeans' };
+  }
+  if (/\b(kurti|kurta|salwar|anarkali|ethnic|lehenga)\b/.test(lower)) {
+    return { category: 'Kurti', image: 'svg:kurti' };
+  }
+  if (/\b(night|nightwear|nightdress|nighty|pyjama|pajama|sleepwear|lounge)\b/.test(lower)) {
+    return { category: 'Night Wear', image: 'svg:nightwear' };
+  }
+  if (/\b(winter|hoodie|sweater|sweatshirt|jacket|cardigan|shawl|thermal|woolen|pullover)\b/.test(lower)) {
+    return { category: 'Winter', image: 'svg:winter' };
+  }
+  if (/\b(artificial|jewellery|jewelry|jhumka|necklace|bangle|earring|kundan|mangalsutra|anklet|bracelet)\b/.test(lower)) {
+    return { category: 'Artificial', image: 'svg:artificial' };
+  }
+  if (/\b(shirt|formal shirt|checked shirt|casual shirt)\b/.test(lower)) {
+    return { category: 'Shirt', image: 'svg:shirt' };
+  }
+  if (/\b(men|mens|man|polo|t-shirt|tshirt)\b/.test(lower)) {
+    return { category: 'Men', image: 'svg:men' };
+  }
+  if (/\b(women|womens|woman|lady|ladies|saree|dress|gown|skirt|top)\b/.test(lower)) {
+    return { category: 'Women', image: 'svg:women' };
+  }
   if (/\b(shoe|sneaker|footwear|loafer|running|trainer|kalenji)\b/.test(lower)) {
     return { category: 'Fashion', image: 'svg:shoes' };
   }
   if (/\b(backpack|rucksack|laptop bag|school bag|duffel)\b/.test(lower)) {
     return { category: 'Fashion', image: 'svg:backpack' };
   }
-  if (/\b(tote|handbag|purse|kurti|saree|shirt|dress|fashion|apparel|jeans|top|ethnic|sunglass)\b/.test(lower)) {
+  if (/\b(tote|handbag|purse|fashion|apparel|sunglass)\b/.test(lower)) {
     return { category: 'Fashion', image: 'svg:tote' };
   }
   if (/\b(trimmer|shaver|grooming|razor|beardo|ustraa)\b/.test(lower)) {

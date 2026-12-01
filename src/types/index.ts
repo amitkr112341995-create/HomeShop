@@ -1,5 +1,14 @@
 export type ProductCategory =
   | 'All'
+  | 'Kids'
+  | 'Men'
+  | 'Women'
+  | 'Jeans'
+  | 'Shirt'
+  | 'Night Wear'
+  | 'Winter'
+  | 'Kurti'
+  | 'Artificial'
   | 'Electronics'
   | 'Home & Kitchen'
   | 'Fashion'
@@ -7,6 +16,15 @@ export type ProductCategory =
   | 'Beauty';
 
 export const PRODUCT_CATEGORIES: Exclude<ProductCategory, 'All'>[] = [
+  'Kids',
+  'Men',
+  'Women',
+  'Jeans',
+  'Shirt',
+  'Night Wear',
+  'Winter',
+  'Kurti',
+  'Artificial',
   'Electronics',
   'Home & Kitchen',
   'Fashion',
@@ -17,6 +35,40 @@ export const PRODUCT_CATEGORIES: Exclude<ProductCategory, 'All'>[] = [
 export const ALL_CATEGORY_TABS: ProductCategory[] = [
   'All',
   ...PRODUCT_CATEGORIES,
+];
+
+export interface CategoryGroupDef {
+  id: string;
+  label: string;
+  categories: Exclude<ProductCategory, 'All'>[];
+}
+
+export const CATEGORY_GROUPS: CategoryGroupDef[] = [
+  {
+    id: 'apparel-family',
+    label: 'Kids, Men & Women Wear',
+    categories: ['Kids', 'Men', 'Women', 'Fashion'],
+  },
+  {
+    id: 'tops-denim',
+    label: 'Jeans, Shirts & Kurtis',
+    categories: ['Jeans', 'Shirt', 'Kurti'],
+  },
+  {
+    id: 'seasonal-sleep',
+    label: 'Night Wear & Winter',
+    categories: ['Night Wear', 'Winter'],
+  },
+  {
+    id: 'jewellery-beauty',
+    label: 'Artificial Jewellery & Beauty',
+    categories: ['Artificial', 'Beauty'],
+  },
+  {
+    id: 'home-tech',
+    label: 'Home, Kitchen, Electronics & Daily',
+    categories: ['Home & Kitchen', 'Electronics', 'Daily Essentials'],
+  },
 ];
 
 export interface Product {

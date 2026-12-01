@@ -6,10 +6,7 @@ import { Header } from './components/Header';
 import { HindiPromoPopup } from './components/HindiPromoPopup';
 import { OrdersView } from './components/OrdersView';
 import { PartnerPortal } from './components/PartnerPortal';
-import {
-  FloatingMobileAppIcon,
-  OfflineIndicator,
-} from './components/PWAInstallBanner';
+import { OfflineIndicator } from './components/PWAInstallBanner';
 import { ProfileView } from './components/ProfileView';
 import { Storefront } from './components/Storefront';
 import {
@@ -228,7 +225,7 @@ export default function App() {
   };
 
   return (
-    <div className="min-h-screen flex flex-col bg-slate-50 text-slate-900">
+    <div className="min-h-screen w-full max-w-[100vw] overflow-x-clip flex flex-col bg-slate-50 text-slate-900">
       <Header
         activeView={activeView}
         onNavigate={(view) => {
@@ -246,7 +243,7 @@ export default function App() {
         profile={profile}
       />
 
-      <main className="flex-1 max-w-7xl w-full mx-auto px-4 sm:px-6 pt-5 sm:pt-6">
+      <main className="flex-1 w-full max-w-7xl mx-auto px-2 sm:px-5 pt-16 sm:pt-18 min-w-0">
         {activeView === 'store' && (
           <Storefront
             products={products}
@@ -390,7 +387,6 @@ export default function App() {
         onSuccess={handleAdminLoginSuccess}
       />
 
-      <FloatingMobileAppIcon onGoHome={() => setActiveView('store')} />
       <OfflineIndicator />
       <HindiPromoPopup />
     </div>

@@ -9,9 +9,11 @@ import {
 
 const KEYS = {
   PRODUCTS: 'homeshop_products_v1',
+  CATALOG_V2_MERGED: 'homeshop_catalog_v2_merged',
   CART: 'homeshop_cart_v1',
   WISHLIST: 'homeshop_wishlist_v1',
   ORDERS: 'homeshop_orders_v1',
+  ORDERS_V2_MERGED: 'homeshop_orders_v2_merged',
   PROFILE: 'homeshop_profile_v1',
   ADMIN_SETTINGS: 'homeshop_admin_settings_v1',
   ADMIN_AUTH: 'homeshop_admin_auth_v1',
@@ -188,6 +190,132 @@ export const INITIAL_PRODUCTS: Product[] = [
       'Ultra-lightweight flyknit running and everyday sneakers with cushioned EVA sole and slip-resistant traction pods.',
     created_at: '2026-12-01T09:00:00.000Z',
   },
+  {
+    id: 'prod-kids-13',
+    title: 'JuniorJoy Cotton Graphic T-Shirt & Shorts Combo (2–8 Yrs)',
+    category: 'Kids',
+    image_url: 'svg:kids',
+    supplier_base_price: 340,
+    product_link: 'https://supplier.meesho.com/wholesale/juniorjoy-kids-combo',
+    stock_quantity: 55,
+    rating: 4.8,
+    reviews_count: 274,
+    description:
+      '100% breathable bio-washed combed cotton summer combo set for kids with soft elastic waistband and skin-safe prints.',
+    created_at: '2026-12-01T10:00:00.000Z',
+  },
+  {
+    id: 'prod-men-14',
+    title: 'UrbanPolo Classic Men Pique Collar Cotton T-Shirt',
+    category: 'Men',
+    image_url: 'svg:men',
+    supplier_base_price: 420,
+    product_link: 'https://supplier.indiamart.com/item/urbanpolo-men-tee',
+    stock_quantity: 48,
+    rating: 4.7,
+    reviews_count: 392,
+    description:
+      'Regular-fit 220 GSM cotton pique polo with contrast tipping collar, breathable weave, and pre-shrunk fabric.',
+    created_at: '2026-12-01T10:15:00.000Z',
+  },
+  {
+    id: 'prod-women-15',
+    title: 'AuraGrace Floral Belted Midi Wrap Dress',
+    category: 'Women',
+    image_url: 'svg:women',
+    supplier_base_price: 610,
+    product_link: 'https://glowroad.com/supplier/auragrace-midi-dress',
+    stock_quantity: 34,
+    rating: 4.9,
+    reviews_count: 418,
+    description:
+      'Flowy soft georgette A-line midi dress with tie waist belt and lined bodice, ideal for outings and festive wear.',
+    created_at: '2026-12-01T10:30:00.000Z',
+  },
+  {
+    id: 'prod-jeans-16',
+    title: 'DenimCraft Stretch Slim-Fit Mid-Rise Blue Jeans',
+    category: 'Jeans',
+    image_url: 'svg:jeans',
+    supplier_base_price: 680,
+    product_link: 'https://supplier.meesho.com/wholesale/denimcraft-slim-jeans',
+    stock_quantity: 41,
+    rating: 4.6,
+    reviews_count: 512,
+    description:
+      '2% lycra comfort-stretch indigo denim jeans with reinforced rivets, 5-pocket styling, and color-lock wash.',
+    created_at: '2026-12-01T10:45:00.000Z',
+  },
+  {
+    id: 'prod-shirt-17',
+    title: 'OxfordLine Casual Full-Sleeve Checked Cotton Shirt',
+    category: 'Shirt',
+    image_url: 'svg:shirt',
+    supplier_base_price: 470,
+    product_link: 'https://supplier.indiamart.com/item/oxfordline-cotton-shirt',
+    stock_quantity: 62,
+    rating: 4.8,
+    reviews_count: 345,
+    description:
+      'Soft brushed oxford cotton casual shirt with chest patch pocket and curved hem for office or weekend wear.',
+    created_at: '2026-12-01T11:00:00.000Z',
+  },
+  {
+    id: 'prod-nightwear-18',
+    title: 'CloudRest Soft Satin & Cotton Printed Night Suit Set',
+    category: 'Night Wear',
+    image_url: 'svg:nightwear',
+    supplier_base_price: 440,
+    product_link: 'https://glowroad.com/supplier/cloudrest-nightwear-set',
+    stock_quantity: 39,
+    rating: 4.9,
+    reviews_count: 289,
+    description:
+      '2-piece notched collar sleepwear top and pyjama set crafted in ultra-soft breathable cotton blend for all-night comfort.',
+    created_at: '2026-12-01T11:15:00.000Z',
+  },
+  {
+    id: 'prod-winter-19',
+    title: 'FrostShield Fleece-Lined Zip Winter Hoodie Jacket',
+    category: 'Winter',
+    image_url: 'svg:winter',
+    supplier_base_price: 790,
+    product_link: 'https://supplier.meesho.com/wholesale/frostshield-winter-hoodie',
+    stock_quantity: 28,
+    rating: 4.8,
+    reviews_count: 261,
+    description:
+      'Heavyweight 320 GSM warm fleece hoodie with wind-resistant ribbed cuffs, drawstring hood, and kangaroo pockets.',
+    created_at: '2026-12-01T11:30:00.000Z',
+  },
+  {
+    id: 'prod-kurti-20',
+    title: 'JaipurEthnic Embroidered Straight Cotton Kurti',
+    category: 'Kurti',
+    image_url: 'svg:kurti',
+    supplier_base_price: 460,
+    product_link: 'https://supplier.meesho.com/wholesale/jaipurethnic-kurti',
+    stock_quantity: 68,
+    rating: 4.9,
+    reviews_count: 720,
+    description:
+      'Handcrafted mirror & zari yoke embroidery on pure Jaipur cotton straight kurti with 3/4th sleeves and side slits.',
+    created_at: '2026-12-01T11:45:00.000Z',
+  },
+  {
+    id: 'prod-artificial-21',
+    title: 'RoyalKundan Gold-Plated Necklace & Jhumka Earring Set',
+    category: 'Artificial',
+    image_url: 'svg:artificial',
+    supplier_base_price: 290,
+    product_link: 'https://glowroad.com/supplier/royalkundan-jewellery-set',
+    stock_quantity: 84,
+    rating: 4.8,
+    reviews_count: 495,
+    description:
+      'Skin-friendly micro-gold plated artificial Kundan choker necklace with matching pearl drop jhumka earrings and maang tikka.',
+    created_at: '2026-12-01T12:00:00.000Z',
+  },
 ];
 
 export const INITIAL_ORDERS: Order[] = [
@@ -232,6 +360,113 @@ export const INITIAL_ORDERS: Order[] = [
     payment_reference: 'RZP-UPI-991028',
     status: 'Shipped',
     is_new_for_admin: false,
+  },
+  {
+    id: 'HS-2026-4895',
+    created_at: '2026-12-01T08:15:00.000Z',
+    customer_name: 'Priya Verma',
+    customer_mobile: '9811223344',
+    customer_email: 'priya.verma@example.com',
+    delivery_address: {
+      id: 'addr-default-1',
+      label: 'Home',
+      fullName: 'Priya Verma',
+      mobile: '9811223344',
+      street: 'B-14 Shanti Niketan Apartments, Sector 18',
+      city: 'Noida',
+      state: 'Uttar Pradesh',
+      pincode: '201301',
+      isDefault: true,
+    },
+    items: [
+      {
+        productId: 'prod-kurti-20',
+        title: 'JaipurEthnic Embroidered Straight Cotton Kurti',
+        category: 'Kurti',
+        image_url: 'svg:kurti',
+        quantity: 1,
+        listing_price: 529,
+        app_discount_percent: 6,
+        final_unit_price: 497,
+        supplier_base_price: 460,
+        product_link: 'https://supplier.meesho.com/wholesale/jaipurethnic-kurti',
+      },
+      {
+        productId: 'prod-artificial-21',
+        title: 'RoyalKundan Gold-Plated Necklace & Jhumka Earring Set',
+        category: 'Artificial',
+        image_url: 'svg:artificial',
+        quantity: 1,
+        listing_price: 334,
+        app_discount_percent: 6,
+        final_unit_price: 314,
+        supplier_base_price: 290,
+        product_link: 'https://glowroad.com/supplier/royalkundan-jewellery-set',
+      },
+    ],
+    listing_total: 863,
+    app_discount_amount: 52,
+    app_discount_percent_avg: 6,
+    final_paid_amount: 811,
+    supplier_base_cost_total: 750,
+    net_profit: 61,
+    payment_method: 'COD',
+    status: 'Forwarded to Supplier',
+    is_new_for_admin: false,
+  },
+  {
+    id: 'HS-2026-4910',
+    created_at: '2026-12-01T11:30:00.000Z',
+    customer_name: 'Amit Sharma',
+    customer_mobile: '9822334455',
+    customer_email: 'amit.s@example.com',
+    delivery_address: {
+      id: 'addr-seed-3',
+      label: 'Home',
+      fullName: 'Amit Sharma',
+      mobile: '9822334455',
+      street: '22 Civil Lines, Near Station Road',
+      city: 'Jaipur',
+      state: 'Rajasthan',
+      pincode: '302006',
+      isDefault: true,
+    },
+    items: [
+      {
+        productId: 'prod-kids-13',
+        title: 'JuniorJoy Cotton Graphic T-Shirt & Shorts Combo (2–8 Yrs)',
+        category: 'Kids',
+        image_url: 'svg:kids',
+        quantity: 1,
+        listing_price: 391,
+        app_discount_percent: 5,
+        final_unit_price: 371,
+        supplier_base_price: 340,
+        product_link: 'https://supplier.meesho.com/wholesale/juniorjoy-kids-combo',
+      },
+      {
+        productId: 'prod-jeans-16',
+        title: 'DenimCraft Stretch Slim-Fit Mid-Rise Blue Jeans',
+        category: 'Jeans',
+        image_url: 'svg:jeans',
+        quantity: 1,
+        listing_price: 782,
+        app_discount_percent: 6,
+        final_unit_price: 735,
+        supplier_base_price: 680,
+        product_link: 'https://supplier.meesho.com/wholesale/denimcraft-slim-jeans',
+      },
+    ],
+    listing_total: 1173,
+    app_discount_amount: 67,
+    app_discount_percent_avg: 6,
+    final_paid_amount: 1106,
+    supplier_base_cost_total: 1020,
+    net_profit: 86,
+    payment_method: 'ONLINE_UPI_RAZORPAY',
+    payment_reference: 'RZP-UPI-992401',
+    status: 'Order Placed',
+    is_new_for_admin: true,
   },
 ];
 
@@ -296,16 +531,40 @@ function safeWrite<T>(key: string, value: T): void {
 }
 
 export const storage = {
-  loadProducts: (): Product[] => safeRead<Product[]>(KEYS.PRODUCTS, INITIAL_PRODUCTS),
+  loadProducts: (): Product[] => {
+    const existing = safeRead<Product[]>(KEYS.PRODUCTS, INITIAL_PRODUCTS);
+    const alreadyMerged = safeRead<boolean>(KEYS.CATALOG_V2_MERGED, false);
+    if (!alreadyMerged) {
+      const existingIds = new Set(existing.map((p) => p.id));
+      const newSeeds = INITIAL_PRODUCTS.filter((p) => !existingIds.has(p.id));
+      const merged = newSeeds.length > 0 ? [...existing, ...newSeeds] : existing;
+      safeWrite(KEYS.PRODUCTS, merged);
+      safeWrite(KEYS.CATALOG_V2_MERGED, true);
+      return merged;
+    }
+    return existing;
+  },
   saveProducts: (products: Product[]) => safeWrite(KEYS.PRODUCTS, products),
 
   loadCart: (): CartItem[] => safeRead<CartItem[]>(KEYS.CART, []),
   saveCart: (cart: CartItem[]) => safeWrite(KEYS.CART, cart),
 
-  loadWishlist: (): string[] => safeRead<string[]>(KEYS.WISHLIST, ['prod-kettle-01', 'prod-tote-03']),
+  loadWishlist: (): string[] => safeRead<string[]>(KEYS.WISHLIST, ['prod-kettle-01', 'prod-tote-03', 'prod-kurti-20']),
   saveWishlist: (ids: string[]) => safeWrite(KEYS.WISHLIST, ids),
 
-  loadOrders: (): Order[] => safeRead<Order[]>(KEYS.ORDERS, INITIAL_ORDERS),
+  loadOrders: (): Order[] => {
+    const existing = safeRead<Order[]>(KEYS.ORDERS, INITIAL_ORDERS);
+    const alreadyMerged = safeRead<boolean>(KEYS.ORDERS_V2_MERGED, false);
+    if (!alreadyMerged) {
+      const existingIds = new Set(existing.map((o) => o.id));
+      const newSeeds = INITIAL_ORDERS.filter((o) => !existingIds.has(o.id));
+      const merged = newSeeds.length > 0 ? [...newSeeds, ...existing] : existing;
+      safeWrite(KEYS.ORDERS, merged);
+      safeWrite(KEYS.ORDERS_V2_MERGED, true);
+      return merged;
+    }
+    return existing;
+  },
   saveOrders: (orders: Order[]) => safeWrite(KEYS.ORDERS, orders),
 
   loadProfile: (): UserProfile => safeRead<UserProfile>(KEYS.PROFILE, DEFAULT_PROFILE),
