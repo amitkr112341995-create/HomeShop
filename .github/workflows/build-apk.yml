@@ -1,0 +1,129 @@
+name: Build HomeShop Android APK
+
+on:
+  push:
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+jobs:
+  build-apk:
+    name: Build Android APK
+    runs-on: ubuntu-latest
+
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v4
+
+      - name: Set up Node.js 20
+        uses: actions/setup-node@v4
+        with:
+          node-version: '20'
+
+      - name: Set up Java 21 (Temurin)
+        uses: actions/setup-java@v4
+        with:
+          distribution: 'temurin'
+          java-version: '21'
+
+      - name: Set up Android SDK
+        uses: android-actions/setup-android@v3
+
+      - name: Install dependencies
+        run: |
+          if [ -f package-lock.json ]; then
+            npm ci
+          else
+            npm install
+          fi
+
+      - name: Build HomeShop web app
+        run: npm run build
+
+      - name: Initialize & sync Capacitor Android project
+        run: |
+          if [ ! -d "android" ]; then
+            npx cap add android
+          fi
+          npx cap sync android
+
+      - name: Apply colorful HomeShop launcher icons
+        run: |
+          python3 - << 'PY'
+          from pathlib import Path
+          import shutil
+
+          res_dir = Path("android/app/src/main/res")
+          icon_std = Path("public/pwa-512x512.png")
+          icon_mask = Path("public/pwa-maskable-512x512.png")
+
+          sizes = {
+              "mipmap-mdpi": (48, 108),
+              "mipmap-hdpi": (72, 162),
+              "mipmap-xhdpi": (96, 216),
+              "mipmap-xxhdpi": (144, 324),
+              "mipmap-xxxhdpi": (192, 432),
+          }
+
+          try:
+              from PIL import Image
+              has_pil = True
+          except Exception:
+              has_pil = False
+
+          for folder, (std_px, fg_px) in sizes.items():
+              target_dir = res_dir / folder
+              target_dir.mkdir(parents=True, exist_ok=True)
+              for name in ("ic_launcher.png", "ic_launcher_round.png"):
+                  out = target_dir / name
+                  if has_pil:
+                      Image.open(icon_std).resize((std_px, std_px), Image.LANCZOS).save(out)
+                  else:
+                      shutil.copy2(icon_std, out)
+              fg_out = target_dir / "ic_launcher_foreground.png"
+              if has_pil:
+                  Image.open(icon_mask).resize((fg_px, fg_px), Image.LANCZOS).save(fg_out)
+              else:
+                  shutil.copy2(icon_mask, fg_out)
+
+          values_dir = res_dir / "values"
+          values_dir.mkdir(parents=True, exist_ok=True)
+          (values_dir / "ic_launcher_background.xml").write_text(
+              '<?xml version="1.0" encoding="utf-8"?>\n'
+              '<resources>\n'
+              '    <color name="ic_launcher_background">#1E2A78</color>\n'
+              '</resources>\n',
+              encoding="utf-8",
+          )
+
+          anydpi_dir = res_dir / "mipmap-anydpi-v26"
+          anydpi_dir.mkdir(parents=True, exist_ok=True)
+          adaptive_xml = (
+              '<?xml version="1.0" encoding="utf-8"?>\n'
+              '<adaptive-icon xmlns:android="http://schemas.android.com/apk/res/android">\n'
+              '    <background android:drawable="@color/ic_launcher_background" />\n'
+              '    <foreground android:drawable="@mipmap/ic_launcher_foreground" />\n'
+              '</adaptive-icon>\n'
+          )
+          (anydpi_dir / "ic_launcher.xml").write_text(adaptive_xml, encoding="utf-8")
+          (anydpi_dir / "ic_launcher_round.xml").write_text(adaptive_xml, encoding="utf-8")
+          PY
+
+      - name: Build Debug APK with Gradle
+        working-directory: android
+        run: |
+          chmod +x gradlew
+          ./gradlew assembleDebug --no-daemon
+
+      - name: Prepare APK artifact
+        run: |
+          mkdir -p apk-output
+          cp android/app/build/outputs/apk/debug/app-debug.apk apk-output/HomeShop-App.apk
+
+      - name: Upload HomeShop Android APK
+        uses: actions/upload-artifact@v4
+        with:
+          name: HomeShop-Android-APK
+          path: apk-output/HomeShop-App.apk
+          retention-days: 30

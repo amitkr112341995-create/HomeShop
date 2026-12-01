@@ -6,6 +6,10 @@ import { Header } from './components/Header';
 import { HindiPromoPopup } from './components/HindiPromoPopup';
 import { OrdersView } from './components/OrdersView';
 import { PartnerPortal } from './components/PartnerPortal';
+import {
+  FloatingMobileAppIcon,
+  OfflineIndicator,
+} from './components/PWAInstallBanner';
 import { ProfileView } from './components/ProfileView';
 import { Storefront } from './components/Storefront';
 import {
@@ -326,9 +330,9 @@ export default function App() {
         <div className="max-w-7xl mx-auto px-6 py-6 flex flex-col sm:flex-row items-center justify-between gap-4 text-xs text-slate-500">
           <div className="flex items-center gap-2.5">
             <img
-              src="/assets/aistudio/11111111111_b9c6c01a.jpeg"
+              src="/icon.svg"
               alt="HomeShop"
-              className="w-6 h-6 rounded-md object-cover border border-slate-200"
+              className="w-7 h-7 rounded-lg object-cover shadow-xs"
             />
             <span className="font-bold text-navy-900">HomeShop</span>
             <span aria-hidden="true">·</span>
@@ -386,6 +390,8 @@ export default function App() {
         onSuccess={handleAdminLoginSuccess}
       />
 
+      <FloatingMobileAppIcon onGoHome={() => setActiveView('store')} />
+      <OfflineIndicator />
       <HindiPromoPopup />
     </div>
   );
