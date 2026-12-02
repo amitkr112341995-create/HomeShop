@@ -1,4 +1,4 @@
-import { CartItem, Product, ReturnPolicyType } from '../types';
+import { CartItem, Order, Product, ReturnPolicyType, UserProfile } from '../types';
 
 export function formatINR(amount: number): string {
   return new Intl.NumberFormat('en-IN', {
@@ -150,4 +150,49 @@ export function maskMobileNumber(mobile: string): string {
   const clean = mobile.replace(/\D/g, '');
   if (clean.length < 6) return clean;
   return `${clean.slice(0, 2)}${'X'.repeat(clean.length - 4)}${clean.slice(-2)}`;
+}
+
+export const THANKS_CARDS_PER_100_INR = 10;
+export const THANKS_CARDS_PER_RUPEE = 10;
+export const MIN_THANKS_CARDS_CASHOUT = 2000;
+
+/**
+ * Every ₹100 spent earns 10 Thanks Cards. 10 Cards = ₹1 cash value.
+ */
+export function calculateThanksCardsEarned(amountInr: number): number {
+  const safe = Number.isFinite(amountInr) ? Math.max(0, amountInr) : 0;
+  return Math.floor(safe / 100) * THANKS_CARDS_PER_100_INR;
+}
+
+export function calculateThanksCardWallet(
+  orders: Order[],
+  profile: UserProfile
+) {
+  const totalEarned = orders.reduce(
+    (sum, order) => sum + calculateThanksCardsEarned(order.final_paid_amount),
+    0
+  );
+  const redeemed = Math.max(0, profile.redeemedThanksCards || 0);
+  const available = Math.max(0, totalEarned - redeemed);
+  const cashValueInr = Number((available / THANKS_CARDS_PER_RUPEE).toFixed(2));
+  const convertibleCards = Math.floor(available / 10) * 10;
+  const convertibleCashInr = Math.floor(available / THANKS_CARDS_PER_RUPEE);
+  const remainingToUnlock = Math.max(0, MIN_THANKS_CARDS_CASHOUT - available);
+  const progressPercent = Math.min(
+    100,
+    Math.round((available / MIN_THANKS_CARDS_CASHOUT) * 100)
+  );
+  const canConvertCash = available >= MIN_THANKS_CARDS_CASHOUT;
+
+  return {
+    totalEarned,
+    redeemed,
+    available,
+    cashValueInr,
+    convertibleCards,
+    convertibleCashInr,
+    remainingToUnlock,
+    progressPercent,
+    canConvertCash,
+  };
 }

@@ -20,6 +20,7 @@ const KEYS = {
   ADMIN_AUTH: 'homeshop_admin_auth_v1',
   PARTNERS: 'homeshop_partners_v1',
   ACTIVE_PARTNER_ID: 'homeshop_active_partner_id_v1',
+  RECENT_SEARCHES: 'homeshop_recent_searches_v1',
 };
 
 const DEMO_PRODUCT_IDS = new Set([
@@ -79,6 +80,16 @@ export function getDefaultVariantsForCategory(
       return {
         sizes: ['Free Size'],
         colors: ['24K Gold Polish', 'Rose Gold', 'Kundan Ruby', 'Emerald'],
+      };
+    case 'Grocery':
+      return {
+        sizes: ['500g', '1kg', '2kg', '5kg Family Pack'],
+        colors: ['Fresh Organic', 'Classic Pack'],
+      };
+    case 'Mobile & Laptops':
+      return {
+        sizes: ['64GB', '128GB', '256GB', '512GB SSD'],
+        colors: ['Midnight Black', 'Titanium Silver', 'Sky Blue', 'Forest Green'],
       };
     case 'Electronics':
       return {
@@ -188,6 +199,8 @@ export const DEFAULT_PROFILE: UserProfile = {
   addresses: [],
   bankAccount: null,
   upi: null,
+  redeemedThanksCards: 0,
+  thanksCardCashouts: [],
 };
 
 export const DEFAULT_ADMIN_SETTINGS: AdminSettings = {
@@ -325,4 +338,9 @@ export const storage = {
     safeRead<string | null>(KEYS.ACTIVE_PARTNER_ID, null),
   saveActivePartnerId: (id: string | null) =>
     safeWrite(KEYS.ACTIVE_PARTNER_ID, id),
+
+  loadRecentSearches: (): string[] =>
+    safeRead<string[]>(KEYS.RECENT_SEARCHES, []),
+  saveRecentSearches: (terms: string[]) =>
+    safeWrite(KEYS.RECENT_SEARCHES, terms.slice(0, 8)),
 };

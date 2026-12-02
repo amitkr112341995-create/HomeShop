@@ -16,6 +16,7 @@ import {
 } from 'lucide-react';
 import { DeliveryAddress, UserProfile } from '../types';
 import { maskAccountNumber, maskUpiId } from '../utils/pricing';
+import { ThanksCardStackIcon } from './ThanksCardVisual';
 
 interface ProfileViewProps {
   profile: UserProfile;
@@ -23,6 +24,8 @@ interface ProfileViewProps {
   resellerId: string;
   resellerStoreName: string;
   orderCount: number;
+  availableThanksCards: number;
+  onOpenThanksCards: () => void;
   onViewOrders: () => void;
   onLogout: () => void;
 }
@@ -42,6 +45,8 @@ export const ProfileView: React.FC<ProfileViewProps> = ({
   resellerId,
   resellerStoreName,
   orderCount,
+  availableThanksCards,
+  onOpenThanksCards,
   onViewOrders,
   onLogout,
 }) => {
@@ -304,6 +309,31 @@ export const ProfileView: React.FC<ProfileViewProps> = ({
             <span>Logout</span>
           </button>
         </div>
+      </section>
+
+      {/* Shop And Earn Money As Thanks Card Summary */}
+      <section className="bg-gradient-to-r from-emerald-600 via-teal-600 to-amber-500 rounded-2xl p-4 sm:p-5 text-white flex flex-col sm:flex-row sm:items-center justify-between gap-4 shadow-md border border-amber-300">
+        <div className="flex items-center gap-3.5">
+          <div className="w-14 h-12 rounded-xl bg-white/15 border border-white/30 flex items-center justify-center shrink-0">
+            <ThanksCardStackIcon className="w-12 h-10" />
+          </div>
+          <div>
+            <p className="text-xs sm:text-sm font-black">
+              Shop And Earn Money As Thanks Card
+            </p>
+            <p className="text-[11px] font-bold text-amber-100 mt-0.5">
+              Wallet: {availableThanksCards.toLocaleString('en-IN')} Cards (₹
+              {(availableThanksCards / 10).toFixed(0)}) · Minimum 2,000 Cards Cash Convert
+            </p>
+          </div>
+        </div>
+        <button
+          type="button"
+          onClick={onOpenThanksCards}
+          className="px-4 py-2.5 rounded-xl bg-white text-emerald-800 hover:bg-amber-50 text-xs font-black shadow-sm cursor-pointer shrink-0"
+        >
+          Open Thanks Card Wallet
+        </button>
       </section>
 
       <div className="grid grid-cols-1 lg:grid-cols-2 gap-6">

@@ -5,6 +5,7 @@ export interface ParsedShareResult {
   title: string;
   category: Exclude<ProductCategory, 'All'>;
   supplier_base_price: number | null;
+  discount_percent?: number | null;
   product_link: string;
   suggested_image_url: string;
   images: string[];
@@ -221,7 +222,13 @@ export function detectCategoryAndImage(text: string): {
 } {
   const lower = text.toLowerCase();
 
-  if (/\b(earbud|earphone|headphone|airdopes|rockerz|boat|bluetooth|anc|tws|speaker|charger|powerbank|cable|mouse|keyboard|gadget|electronic)\b/.test(lower)) {
+  if (/\b(mobile|smartphone|phone|iphone|samsung|redmi|realme|oneplus|vivo|oppo|poco|laptop|macbook|notebook|ipad|tablet|thinkpad)\b/.test(lower)) {
+    return { category: 'Mobile & Laptops', image: 'svg:watch' };
+  }
+  if (/\b(grocery|atta|rice|dal|oil|ghee|sugar|tea|coffee|spice|masala|biscuit|noodle|almond|dry fruit|pantry|flour)\b/.test(lower)) {
+    return { category: 'Grocery', image: 'svg:organizer' };
+  }
+  if (/\b(earbud|earphone|headphone|airdopes|rockerz|boat|bluetooth|anc|tws|speaker|charger|powerbank|cable|mouse|keyboard|gadget|electronic|fan|iron|tv)\b/.test(lower)) {
     return { category: 'Electronics', image: 'svg:earbuds' };
   }
   if (/\b(smartwatch|watch|fitness band|amoled|fire-boltt|noise)\b/.test(lower)) {
@@ -333,4 +340,234 @@ export function parseSmartShareInput(rawInput: string): ParsedShareResult {
     prose,
     source_platform: platform,
   };
+}
+
+export interface ProxyScrapedData {
+  fetchedOk: boolean;
+  title: string;
+  description: string;
+  price: number | null;
+  discountPercent: number | null;
+  images: string[];
+  sizes: string[];
+  colors: string[];
+}
+
+function decodeHtml(str: string): string {
+  const txt = document.createElement('textarea');
+  txt.innerHTML = str;
+  return txt.value.trim();
+}
+
+function isGoodImageCandidate(url: string): boolean {
+  const lower = url.toLowerCase();
+  if (!/^https?:\/\//i.test(lower)) return false;
+  if (
+    /\b(logo|icon|favicon|sprite|pixel|spacer|badge|avatar|1x1|transparent)\b/.test(
+      lower
+    )
+  ) {
+    return false;
+  }
+  if (lower.endsWith('.svg') || lower.endsWith('.ico')) return false;
+  return true;
+}
+
+/**
+ * 100% Free Client-Side HTML & OpenGraph Scraper using api.allorigins.win CORS proxy
+ */
+export async function fetchAndExtractViaCorsProxy(
+  targetUrl: string
+): Promise<ProxyScrapedData> {
+  const empty: ProxyScrapedData = {
+    fetchedOk: false,
+    title: '',
+    description: '',
+    price: null,
+    discountPercent: null,
+    images: [],
+    sizes: [],
+    colors: [],
+  };
+  if (!/^https?:\/\//i.test(targetUrl)) return empty;
+
+  try {
+    const controller = new AbortController();
+    const timer = window.setTimeout(() => controller.abort(), 7000);
+    const proxyUrl = `https://api.allorigins.win/get?url=${encodeURIComponent(
+      targetUrl
+    )}`;
+    const resp = await fetch(proxyUrl, { signal: controller.signal });
+    window.clearTimeout(timer);
+    if (!resp.ok) return empty;
+
+    const payload = (await resp.json()) as { contents?: string };
+    const html = payload.contents || '';
+    if (!html || html.length < 200) return empty;
+
+    const parser = new DOMParser();
+    const doc = parser.parseFromString(html, 'text/html');
+
+    const ogTitle =
+      doc.querySelector('meta[property="og:title"]')?.getAttribute('content') ||
+      doc.querySelector('meta[name="twitter:title"]')?.getAttribute('content') ||
+      doc.querySelector('title')?.textContent ||
+      '';
+    let title = decodeHtml(ogTitle).slice(0, 140);
+
+    const ogDesc =
+      doc
+        .querySelector('meta[property="og:description"]')
+        ?.getAttribute('content') ||
+      doc.querySelector('meta[name="description"]')?.getAttribute('content') ||
+      '';
+    let description = decodeHtml(ogDesc).slice(0, 500);
+
+    let price: number | null = null;
+    const priceMeta =
+      doc
+        .querySelector('meta[property="product:price:amount"]')
+        ?.getAttribute('content') ||
+      doc
+        .querySelector('meta[property="og:price:amount"]')
+        ?.getAttribute('content') ||
+      '';
+    if (priceMeta) {
+      const n = Math.round(Number(priceMeta.replace(/,/g, '')));
+      if (Number.isFinite(n) && n > 10 && n < 500000) price = n;
+    }
+
+    const images = new Set<string>();
+    const sizes = new Set<string>();
+    const colors = new Set<string>();
+
+    // OpenGraph & Twitter images
+    doc
+      .querySelectorAll(
+        'meta[property="og:image"], meta[property="og:image:secure_url"], meta[name="twitter:image"]'
+      )
+      .forEach((m) => {
+        const val = m.getAttribute('content');
+        if (val) {
+          try {
+            const abs = new URL(val, targetUrl).toString();
+            if (isGoodImageCandidate(abs)) images.add(abs);
+          } catch {
+            // ignore
+          }
+        }
+      });
+
+    // JSON-LD Product data
+    doc.querySelectorAll('script[type="application/ld+json"]').forEach((sc) => {
+      try {
+        const parsed = JSON.parse(sc.textContent || '');
+        const items = Array.isArray(parsed) ? parsed : [parsed];
+        for (const item of items) {
+          if (item && (item['@type'] === 'Product' || item.name)) {
+            if (typeof item.name === 'string' && item.name.length > 3) {
+              title = item.name.trim();
+            }
+            if (
+              typeof item.description === 'string' &&
+              item.description.length > 10
+            ) {
+              description = item.description.trim();
+            }
+            if (item.color) {
+              const cols = Array.isArray(item.color) ? item.color : [item.color];
+              cols.forEach((c: unknown) => typeof c === 'string' && colors.add(c.trim()));
+            }
+            if (item.size) {
+              const szs = Array.isArray(item.size) ? item.size : [item.size];
+              szs.forEach((s: unknown) => typeof s === 'string' && sizes.add(s.trim()));
+            }
+            if (item.image) {
+              const imgs = Array.isArray(item.image) ? item.image : [item.image];
+              for (const im of imgs) {
+                const rawIm = typeof im === 'string' ? im : im?.url;
+                if (typeof rawIm === 'string') {
+                  try {
+                    const abs = new URL(rawIm, targetUrl).toString();
+                    if (isGoodImageCandidate(abs)) images.add(abs);
+                  } catch {
+                    // ignore
+                  }
+                }
+              }
+            }
+            const offerPrice = item.offers?.price || item.offers?.[0]?.price;
+            if (offerPrice && !price) {
+              const n = Math.round(Number(String(offerPrice).replace(/,/g, '')));
+              if (Number.isFinite(n) && n > 10 && n < 500000) price = n;
+            }
+          }
+        }
+      } catch {
+        // ignore invalid JSON-LD
+      }
+    });
+
+    // Fallback price & discount regex in HTML
+    if (!price) {
+      const m = html.match(/(?:₹|&#8377;|"price"\s*:\s*"?)(\d[\d,]{1,6})/);
+      if (m?.[1]) {
+        const n = Math.round(Number(m[1].replace(/,/g, '')));
+        if (Number.isFinite(n) && n > 10 && n < 500000) price = n;
+      }
+    }
+    let discountPercent: number | null = null;
+    const discMatch = html.match(/(\d{1,2})\s*%\s*off/i);
+    if (discMatch?.[1]) {
+      const d = Number(discMatch[1]);
+      if (d > 0 && d <= 90) discountPercent = d;
+    }
+
+    // Collect product <img> tags
+    doc.querySelectorAll('img').forEach((img) => {
+      if (images.size >= 8) return;
+      const src =
+        img.getAttribute('data-old-hires') ||
+        img.getAttribute('data-src') ||
+        img.getAttribute('src') ||
+        '';
+      if (src) {
+        try {
+          const abs = new URL(src, targetUrl).toString();
+          if (
+            isGoodImageCandidate(abs) &&
+            (/\.(jpe?g|png|webp|avif)/i.test(abs) ||
+              /rukminim|m\.media-amazon|meesho|myntassets|ajio|nykaa|cdn/i.test(
+                abs
+              ))
+          ) {
+            images.add(abs);
+          }
+        } catch {
+          // ignore
+        }
+      }
+    });
+
+    const isBlockedPage =
+      /robot|captcha|access denied|attention required|just a moment|page not found|404/i.test(
+        title
+      ) ||
+      /^(?:amazon\.in|amazon\.com|flipkart\.com|flipkart|meesho|myntra|ajio|nykaa|snapdeal|shopsy|jiomart|tatacliq)$/i.test(
+        title.trim()
+      );
+
+    return {
+      fetchedOk: !isBlockedPage && (Boolean(title) || images.size > 0),
+      title: isBlockedPage ? '' : title,
+      description,
+      price,
+      discountPercent,
+      images: Array.from(images).slice(0, 6),
+      sizes: Array.from(sizes).slice(0, 6),
+      colors: Array.from(colors).slice(0, 6),
+    };
+  } catch {
+    return empty;
+  }
 }

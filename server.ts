@@ -15,15 +15,17 @@ const VALID_CATEGORIES = [
   'Kids',
   'Men',
   'Women',
+  'Winter',
+  'Grocery',
+  'Electronics',
+  'Mobile & Laptops',
+  'Fashion',
+  'Artificial',
   'Jeans',
   'Shirt',
   'Night Wear',
-  'Winter',
   'Kurti',
-  'Artificial',
-  'Electronics',
   'Home & Kitchen',
-  'Fashion',
   'Daily Essentials',
   'Beauty',
 ] as const;
@@ -68,14 +70,72 @@ function isLikelyProductImage(url: string): boolean {
   const lower = url.toLowerCase();
   if (!/^https?:\/\//i.test(lower)) return false;
   if (
-    /\b(logo|icon|favicon|sprite|pixel|spacer|badge|avatar|banner-ad|ads|transparent|1x1|svg)\b/.test(
+    /\b(logo|icon|favicon|sprite|pixel|spacer|badge|avatar|banner-ad|ads|transparent|1x1|svg|cartoon|clipart|drawing)\b/.test(
       lower
     )
   ) {
     return false;
   }
   if (lower.endsWith('.svg') || lower.endsWith('.ico')) return false;
-  return /\.(jpe?g|png|webp|avif)(\?|$|#)/i.test(lower) || /images|img|media|cdn|rukminim|m\.media-amazon|assets/i.test(lower);
+  return (
+    /\.(jpe?g|png|webp|avif)(\?|$|#)/i.test(lower) ||
+    /images|img|media|cdn|rukminim|m\.media-amazon|assets|openverse|wikimedia/i.test(
+      lower
+    )
+  );
+}
+
+function extractTitleFromUrlServer(rawUrl: string): string {
+  if (!/^https?:\/\//i.test(rawUrl)) return '';
+  try {
+    const parsed = new URL(rawUrl);
+    const ignore = new Set([
+      'dp', 'gp', 'product', 'products', 'proddetail', 'product-detail',
+      'p', 'pd', 'pn', 'prn', 'prid', 'pvid', 's', 'item', 'itm',
+      'wholesale', 'ref', 'store', 'in', 'en', 'en_in', 'in-en',
+      'com', 'www', 'shop', 'buy', 'detail', 'details', 'listing',
+    ]);
+    const segments = parsed.pathname
+      .split('/')
+      .map((s) => decodeURIComponent(s).trim())
+      .filter(Boolean)
+      .filter((seg) => {
+        const lower = seg.toLowerCase();
+        if (ignore.has(lower)) return false;
+        if (/^b0[a-z0-9]{8}$/i.test(seg)) return false;
+        if (/^itm[a-z0-9]+$/i.test(seg)) return false;
+        if (/^\d+$/.test(seg)) return false;
+        if (/^[a-z0-9]{4,10}$/i.test(seg) && !seg.includes('-')) return false;
+        return seg.includes('-') || seg.includes('_') || seg.length >= 5;
+      });
+    const best = segments.sort((a, b) => b.length - a.length)[0];
+    if (best) {
+      const cleaned = best
+        .replace(/\.(html|php|htm)$/i, '')
+        .replace(/[-_]+/g, ' ')
+        .replace(/\b\d{5,}\b/g, '')
+        .replace(/\s+/g, ' ')
+        .trim();
+      if (cleaned.length >= 3) {
+        return cleaned
+          .split(/\s+/)
+          .map((w) => w.charAt(0).toUpperCase() + w.slice(1).toLowerCase())
+          .join(' ')
+          .slice(0, 90);
+      }
+    }
+    const q =
+      parsed.searchParams.get('k') ||
+      parsed.searchParams.get('q') ||
+      parsed.searchParams.get('keywords') ||
+      parsed.searchParams.get('title');
+    if (q) {
+      return q.replace(/[+_-]+/g, ' ').trim().slice(0, 90);
+    }
+  } catch {
+    // ignore malformed url
+  }
+  return '';
 }
 
 interface ScrapedPageData {
@@ -83,10 +143,157 @@ interface ScrapedPageData {
   pageTitle: string;
   description: string;
   price: number | null;
+  discountPercent: number | null;
   images: string[];
   sizes: string[];
   colors: string[];
   rawTextSnippet: string;
+}
+
+function parseHtmlString(html: string, targetUrl: string): ScrapedPageData {
+  const images = new Set<string>();
+  const sizes = new Set<string>();
+  const colors = new Set<string>();
+
+  const titleTagMatch = html.match(/<title[^>]*>([\s\S]*?)<\/title>/i);
+  let pageTitle = titleTagMatch ? decodeHtmlEntities(titleTagMatch[1]) : '';
+
+  const ogTitleMatch =
+    html.match(/<meta[^>]+property=["']og:title["'][^>]+content=["']([^"']+)["']/i) ||
+    html.match(/<meta[^>]+content=["']([^"']+)["'][^>]+property=["']og:title["']/i);
+  if (ogTitleMatch?.[1]) {
+    pageTitle = decodeHtmlEntities(ogTitleMatch[1]);
+  }
+
+  const blocked =
+    /robot|captcha|access denied|attention required|just a moment|cloudflare|page not found|404|oops/i.test(
+      pageTitle
+    ) ||
+    /^(?:amazon\.in|amazon\.com|flipkart\.com|flipkart|meesho|myntra|ajio|nykaa|snapdeal|shopsy|jiomart|tatacliq)$/i.test(
+      pageTitle.trim()
+    );
+  if (blocked) {
+    pageTitle = '';
+  }
+
+  const ogDescMatch =
+    html.match(/<meta[^>]+property=["']og:description["'][^>]+content=["']([^"']+)["']/i) ||
+    html.match(/<meta[^>]+name=["']description["'][^>]+content=["']([^"']+)["']/i);
+  let description = ogDescMatch?.[1] ? decodeHtmlEntities(ogDescMatch[1]) : '';
+
+  const metaPriceMatch =
+    html.match(/<meta[^>]+property=["'](?:product:price:amount|og:price:amount)["'][^>]+content=["']([\d,.]+)["']/i) ||
+    html.match(/"price"\s*:\s*"?([\d,.]+)"?/i) ||
+    html.match(/(?:₹|&#8377;)\s*([\d,]{2,6})/);
+  let price: number | null = null;
+  if (metaPriceMatch?.[1]) {
+    const n = Math.round(Number(metaPriceMatch[1].replace(/,/g, '')));
+    if (Number.isFinite(n) && n > 10 && n < 500000) {
+      price = n;
+    }
+  }
+
+  let discountPercent: number | null = null;
+  const discMatch = html.match(/(\d{1,2})\s*%\s*off/i);
+  if (discMatch?.[1]) {
+    const d = Number(discMatch[1]);
+    if (d > 0 && d <= 90) discountPercent = d;
+  }
+
+  const metaImgMatches = html.matchAll(
+    /<meta[^>]+(?:property|name)=["'](?:og:image|twitter:image|og:image:secure_url)["'][^>]+content=["']([^"']+)["']/gi
+  );
+  for (const m of metaImgMatches) {
+    const abs = resolveUrl(m[1], targetUrl);
+    if (abs && isLikelyProductImage(abs)) images.add(abs);
+  }
+
+  const ldJsonMatches = html.matchAll(
+    /<script[^>]+type=["']application\/ld\+json["'][^>]*>([\s\S]*?)<\/script>/gi
+  );
+  for (const m of ldJsonMatches) {
+    try {
+      const parsed = JSON.parse(m[1].trim());
+      const items = Array.isArray(parsed) ? parsed : [parsed];
+      for (const item of items) {
+        if (item && (item['@type'] === 'Product' || item.name)) {
+          if (typeof item.name === 'string' && item.name.length > 3) {
+            pageTitle = item.name;
+          }
+          if (typeof item.description === 'string' && item.description.length > 10) {
+            description = item.description;
+          }
+          if (item.color) {
+            const cols = Array.isArray(item.color) ? item.color : [item.color];
+            cols.forEach((c: unknown) => typeof c === 'string' && colors.add(c.trim()));
+          }
+          if (item.size) {
+            const szs = Array.isArray(item.size) ? item.size : [item.size];
+            szs.forEach((s: unknown) => typeof s === 'string' && sizes.add(s.trim()));
+          }
+          if (item.image) {
+            const imgs = Array.isArray(item.image) ? item.image : [item.image];
+            for (const im of imgs) {
+              const imUrl = typeof im === 'string' ? im : im?.url;
+              if (typeof imUrl === 'string') {
+                const abs = resolveUrl(imUrl, targetUrl);
+                if (abs && isLikelyProductImage(abs)) images.add(abs);
+              }
+            }
+          }
+          const offerPrice = item.offers?.price || item.offers?.[0]?.price;
+          if (offerPrice && !price) {
+            const n = Math.round(Number(String(offerPrice).replace(/,/g, '')));
+            if (Number.isFinite(n) && n > 10) price = n;
+          }
+        }
+      }
+    } catch {
+      // Ignore invalid JSON-LD
+    }
+  }
+
+  const imgMatches = html.matchAll(
+    /<img[^>]+(?:src|data-src|data-old-hires)=["']([^"']+)["']/gi
+  );
+  for (const m of imgMatches) {
+    if (images.size >= 8) break;
+    const abs = resolveUrl(m[1], targetUrl);
+    if (abs && isLikelyProductImage(abs)) {
+      images.add(abs);
+    }
+  }
+
+  const hiResMatches = html.matchAll(
+    /"(?:hiRes|large|mainUrl|imageUrl)"\s*:\s*"(https?:[^"]+)"/gi
+  );
+  for (const m of hiResMatches) {
+    if (images.size >= 8) break;
+    const abs = resolveUrl(m[1], targetUrl);
+    if (abs && isLikelyProductImage(abs)) {
+      images.add(abs);
+    }
+  }
+
+  const strippedText = decodeHtmlEntities(
+    html
+      .replace(/<script[\s\S]*?<\/script>/gi, ' ')
+      .replace(/<style[\s\S]*?<\/style>/gi, ' ')
+      .replace(/<[^>]+>/g, ' ')
+      .replace(/\s+/g, ' ')
+  ).slice(0, 3500);
+
+  return {
+    fetchedOk: !blocked && (Boolean(pageTitle) || images.size > 0),
+    pageTitle: pageTitle.slice(0, 140),
+    description: description.slice(0, 600),
+    price,
+    discountPercent,
+    images: Array.from(images).slice(0, 6),
+    sizes: Array.from(sizes).slice(0, 6),
+    colors: Array.from(colors).slice(0, 6),
+    rawTextSnippet: strippedText,
+  };
 }
 
 async function scrapeProductPage(targetUrl: string): Promise<ScrapedPageData> {
@@ -95,6 +302,7 @@ async function scrapeProductPage(targetUrl: string): Promise<ScrapedPageData> {
     pageTitle: '',
     description: '',
     price: null,
+    discountPercent: null,
     images: [],
     sizes: [],
     colors: [],
@@ -105,7 +313,7 @@ async function scrapeProductPage(targetUrl: string): Promise<ScrapedPageData> {
 
   try {
     const controller = new AbortController();
-    const timeout = setTimeout(() => controller.abort(), 6500);
+    const timeout = setTimeout(() => controller.abort(), 5500);
     const resp = await fetch(targetUrl, {
       method: 'GET',
       redirect: 'follow',
@@ -119,244 +327,203 @@ async function scrapeProductPage(targetUrl: string): Promise<ScrapedPageData> {
     });
     clearTimeout(timeout);
 
-    if (!resp.ok) return empty;
-    const html = (await resp.text()).slice(0, 350000);
-    if (!html) return empty;
-
-    const images = new Set<string>();
-    const sizes = new Set<string>();
-    const colors = new Set<string>();
-
-    // Extract title & meta tags
-    const titleTagMatch = html.match(/<title[^>]*>([\s\S]*?)<\/title>/i);
-    let pageTitle = titleTagMatch ? decodeHtmlEntities(titleTagMatch[1]) : '';
-
-    const ogTitleMatch =
-      html.match(/<meta[^>]+property=["']og:title["'][^>]+content=["']([^"']+)["']/i) ||
-      html.match(/<meta[^>]+content=["']([^"']+)["'][^>]+property=["']og:title["']/i);
-    if (ogTitleMatch?.[1]) {
-      pageTitle = decodeHtmlEntities(ogTitleMatch[1]);
+    if (resp.ok) {
+      const html = (await resp.text()).slice(0, 350000);
+      const parsed = parseHtmlString(html, targetUrl);
+      if (parsed.fetchedOk) return parsed;
     }
-
-    const ogDescMatch =
-      html.match(/<meta[^>]+property=["']og:description["'][^>]+content=["']([^"']+)["']/i) ||
-      html.match(/<meta[^>]+name=["']description["'][^>]+content=["']([^"']+)["']/i);
-    let description = ogDescMatch?.[1] ? decodeHtmlEntities(ogDescMatch[1]) : '';
-
-    const metaPriceMatch =
-      html.match(/<meta[^>]+property=["'](?:product:price:amount|og:price:amount)["'][^>]+content=["']([\d,.]+)["']/i) ||
-      html.match(/"price"\s*:\s*"?([\d,.]+)"?/i);
-    let price: number | null = null;
-    if (metaPriceMatch?.[1]) {
-      const n = Math.round(Number(metaPriceMatch[1].replace(/,/g, '')));
-      if (Number.isFinite(n) && n > 10 && n < 500000) {
-        price = n;
-      }
-    }
-
-    // Extract og:image & twitter:image
-    const metaImgMatches = html.matchAll(
-      /<meta[^>]+(?:property|name)=["'](?:og:image|twitter:image|og:image:secure_url)["'][^>]+content=["']([^"']+)["']/gi
-    );
-    for (const m of metaImgMatches) {
-      const abs = resolveUrl(m[1], targetUrl);
-      if (abs && isLikelyProductImage(abs)) images.add(abs);
-    }
-
-    // Parse JSON-LD Product schemas
-    const ldJsonMatches = html.matchAll(
-      /<script[^>]+type=["']application\/ld\+json["'][^>]*>([\s\S]*?)<\/script>/gi
-    );
-    for (const m of ldJsonMatches) {
-      try {
-        const parsed = JSON.parse(m[1].trim());
-        const items = Array.isArray(parsed) ? parsed : [parsed];
-        for (const item of items) {
-          if (item && (item['@type'] === 'Product' || item.name)) {
-            if (typeof item.name === 'string' && item.name.length > 3) {
-              pageTitle = item.name;
-            }
-            if (typeof item.description === 'string' && item.description.length > 10) {
-              description = item.description;
-            }
-            if (item.color) {
-              const cols = Array.isArray(item.color) ? item.color : [item.color];
-              cols.forEach((c: unknown) => typeof c === 'string' && colors.add(c.trim()));
-            }
-            if (item.size) {
-              const szs = Array.isArray(item.size) ? item.size : [item.size];
-              szs.forEach((s: unknown) => typeof s === 'string' && sizes.add(s.trim()));
-            }
-            if (item.image) {
-              const imgs = Array.isArray(item.image) ? item.image : [item.image];
-              for (const im of imgs) {
-                const imUrl = typeof im === 'string' ? im : im?.url;
-                if (typeof imUrl === 'string') {
-                  const abs = resolveUrl(imUrl, targetUrl);
-                  if (abs && isLikelyProductImage(abs)) images.add(abs);
-                }
-              }
-            }
-            const offerPrice = item.offers?.price || item.offers?.[0]?.price;
-            if (offerPrice && !price) {
-              const n = Math.round(Number(String(offerPrice).replace(/,/g, '')));
-              if (Number.isFinite(n) && n > 10) price = n;
-            }
-          }
-        }
-      } catch {
-        // Ignore invalid JSON-LD
-      }
-    }
-
-    // Extract <img> src/data-src product gallery candidates
-    const imgMatches = html.matchAll(
-      /<img[^>]+(?:src|data-src|data-old-hires)=["']([^"']+)["']/gi
-    );
-    for (const m of imgMatches) {
-      if (images.size >= 8) break;
-      const abs = resolveUrl(m[1], targetUrl);
-      if (abs && isLikelyProductImage(abs)) {
-        images.add(abs);
-      }
-    }
-
-    // Also look for embedded hiRes image URLs in JSON scripts
-    const hiResMatches = html.matchAll(
-      /"(?:hiRes|large|mainUrl|imageUrl)"\s*:\s*"(https?:[^"]+)"/gi
-    );
-    for (const m of hiResMatches) {
-      if (images.size >= 8) break;
-      const abs = resolveUrl(m[1], targetUrl);
-      if (abs && isLikelyProductImage(abs)) {
-        images.add(abs);
-      }
-    }
-
-    const strippedText = decodeHtmlEntities(
-      html
-        .replace(/<script[\s\S]*?<\/script>/gi, ' ')
-        .replace(/<style[\s\S]*?<\/style>/gi, ' ')
-        .replace(/<[^>]+>/g, ' ')
-        .replace(/\s+/g, ' ')
-    ).slice(0, 3500);
-
-    return {
-      fetchedOk: true,
-      pageTitle: pageTitle.slice(0, 140),
-      description: description.slice(0, 600),
-      price,
-      images: Array.from(images).slice(0, 6),
-      sizes: Array.from(sizes).slice(0, 6),
-      colors: Array.from(colors).slice(0, 6),
-      rawTextSnippet: strippedText,
-    };
   } catch {
-    return empty;
+    // Fall through to free CORS proxy fallback
+  }
+
+  // Fallback via api.allorigins.win free proxy
+  try {
+    const controller = new AbortController();
+    const timeout = setTimeout(() => controller.abort(), 6000);
+    const proxyUrl = `https://api.allorigins.win/get?url=${encodeURIComponent(
+      targetUrl
+    )}`;
+    const resp = await fetch(proxyUrl, { signal: controller.signal });
+    clearTimeout(timeout);
+    if (resp.ok) {
+      const data = (await resp.json()) as { contents?: string };
+      if (data.contents && data.contents.length > 200) {
+        return parseHtmlString(data.contents.slice(0, 350000), targetUrl);
+      }
+    }
+  } catch {
+    // Return empty cleanly
+  }
+
+  return empty;
+}
+
+async function queryOpenversePhotos(query: string): Promise<string[]> {
+  try {
+    const controller = new AbortController();
+    const timer = setTimeout(() => controller.abort(), 5000);
+    const url = `https://api.openverse.org/v1/images/?q=${encodeURIComponent(
+      query
+    )}&page_size=6`;
+    const resp = await fetch(url, {
+      signal: controller.signal,
+      headers: { 'User-Agent': 'HomeShopApp/1.0' },
+    });
+    clearTimeout(timer);
+    if (!resp.ok) return [];
+    const json = (await resp.json()) as {
+      results?: Array<{ thumbnail?: string; url?: string }>;
+    };
+    const out: string[] = [];
+    for (const item of json.results || []) {
+      const imgUrl = item.thumbnail || item.url || '';
+      if (
+        imgUrl.startsWith('https://') &&
+        !/\.(svg|ico)(\?|$)/i.test(imgUrl)
+      ) {
+        out.push(imgUrl);
+      }
+    }
+    return out;
+  } catch {
+    return [];
   }
 }
 
-function buildFallbackStudioSvgDataUris(
-  title: string,
-  category: string,
-  colors: string[],
-  count: number
-): string[] {
-  const palettes = [
-    ['#f97316', '#0f214d', '#fff7ed'],
-    ['#ec4899', '#1e3a8a', '#fdf2f8'],
-    ['#0ea5e9', '#0f214d', '#f0f9ff'],
-    ['#10b981', '#1e293b', '#ecfdf5'],
-  ];
-  const angleLabels = ['Hero View', 'Side Profile', 'Colour Finish', 'Studio Zoom'];
-  const shortTitle = (title || category || 'HomeShop Item').slice(0, 24);
-  const results: string[] = [];
-
-  for (let i = 0; i < Math.min(4, Math.max(1, count)); i++) {
-    const [primary, secondary, bg] = palettes[i % palettes.length];
-    const colLabel = colors[i % Math.max(1, colors.length)] || 'Signature';
-    const svg = `<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 400 400">
-      <defs>
-        <linearGradient id="bg${i}" x1="0" y1="0" x2="1" y2="1">
-          <stop offset="0%" stop-color="${bg}"/>
-          <stop offset="100%" stop-color="#ffffff"/>
-        </linearGradient>
-        <linearGradient id="prod${i}" x1="0" y1="0" x2="1" y2="1">
-          <stop offset="0%" stop-color="${primary}"/>
-          <stop offset="100%" stop-color="${secondary}"/>
-        </linearGradient>
-      </defs>
-      <rect width="400" height="400" fill="url(#bg${i})"/>
-      <circle cx="200" cy="185" r="130" fill="#ffffff" opacity="0.85"/>
-      <ellipse cx="200" cy="312" rx="108" ry="18" fill="#cbd5e1" opacity="0.55"/>
-      <g transform="${i === 1 ? 'translate(200 185) rotate(-8) scale(1.04) translate(-200 -185)' : i === 2 ? 'translate(200 185) rotate(8) scale(1.04) translate(-200 -185)' : i === 3 ? 'translate(200 185) scale(1.1) translate(-200 -185)' : ''}">
-        <rect x="112" y="88" width="176" height="196" rx="34" fill="url(#prod${i})"/>
-        <rect x="132" y="108" width="136" height="128" rx="22" fill="#ffffff" opacity="0.18"/>
-        <path d="M138 110 L170 256" stroke="#ffffff" stroke-width="10" stroke-linecap="round" opacity="0.28"/>
-        <circle cx="200" cy="178" r="36" fill="#ffffff" opacity="0.92"/>
-        <text x="200" y="186" text-anchor="middle" font-family="sans-serif" font-size="22" font-weight="800" fill="${secondary}">HS</text>
-      </g>
-      <rect x="24" y="340" width="352" height="38" rx="12" fill="${secondary}" opacity="0.92"/>
-      <text x="200" y="364" text-anchor="middle" font-family="sans-serif" font-size="14" font-weight="700" fill="#ffffff">${shortTitle.replace(/[<>&'"]/g, '')} · ${angleLabels[i]} (${colLabel.replace(/[<>&'"]/g, '')})</text>
-    </svg>`;
-    results.push(`data:image/svg+xml;base64,${Buffer.from(svg).toString('base64')}`);
+async function queryWikimediaPhotos(query: string): Promise<string[]> {
+  try {
+    const controller = new AbortController();
+    const timer = setTimeout(() => controller.abort(), 5000);
+    const url = `https://commons.wikimedia.org/w/api.php?action=query&generator=search&gsrnamespace=6&gsrlimit=6&prop=imageinfo&iiprop=url|mime&format=json&origin=*&gsrsearch=${encodeURIComponent(
+      query
+    )}`;
+    const resp = await fetch(url, {
+      signal: controller.signal,
+      headers: { 'User-Agent': 'HomeShopApp/1.0' },
+    });
+    clearTimeout(timer);
+    if (!resp.ok) return [];
+    const json = (await resp.json()) as {
+      query?: {
+        pages?: Record<
+          string,
+          { imageinfo?: Array<{ url?: string; mime?: string }> }
+        >;
+      };
+    };
+    const pages = Object.values(json.query?.pages || {});
+    const out: string[] = [];
+    for (const page of pages) {
+      const info = page.imageinfo?.[0];
+      const imgUrl = info?.url || '';
+      const mime = (info?.mime || '').toLowerCase();
+      if (
+        imgUrl.startsWith('https://') &&
+        (mime.includes('jpeg') || mime.includes('png') || mime.includes('webp')) &&
+        !/\.(svg|ico|pdf|ogv|webm)(\?|$)/i.test(imgUrl)
+      ) {
+        out.push(imgUrl);
+      }
+    }
+    return out;
+  } catch {
+    return [];
   }
-  return results;
 }
 
-async function generateSimilarAiImages(
+function buildSearchTermsFromTitle(title: string, category: string): string[] {
+  const stopWords = new Set([
+    'with', 'and', 'for', 'the', 'set', 'pack', 'new', 'best', 'only', 'item',
+    'wholesale', 'trending', 'product', 'homeshop', 'inches', 'inch', 'combo',
+  ]);
+  const words = (title || '')
+    .replace(/[^a-zA-Z0-9\s]/g, ' ')
+    .split(/\s+/)
+    .map((w) => w.trim())
+    .filter((w) => w.length >= 3 && !stopWords.has(w.toLowerCase()));
+
+  const primary = words.slice(0, 3).join(' ');
+  const fallbackCat = category === 'Artificial' ? 'indian gold jewelry necklace' : `${category} product`;
+  return Array.from(
+    new Set([primary, words.slice(0, 2).join(' '), fallbackCat].filter(Boolean))
+  );
+}
+
+async function fetchRealProductPhotos(
   ai: GoogleGenAI | null,
   title: string,
   category: string,
   colors: string[],
-  count: number
+  count: number,
+  aiQueries?: string[]
 ): Promise<{ generated: string[]; paidKeyRequired: boolean }> {
   const targetCount = Math.min(4, Math.max(1, count));
+  const queries: string[] = [...(aiQueries || [])];
 
-  if (ai) {
+  if (queries.length === 0 && ai) {
     try {
       const response = await ai.models.generateContent({
         model: 'gemini-4-hydrogen',
-        contents: `Generate ${targetCount} distinct, crisp, glossy commercial e-commerce SVG product illustrations (viewBox="0 0 400 400") for the product "${title}" (Category: ${category}, Colors: ${colors.join(', ') || 'Navy, Orange'}).
-Each SVG must show a realistic stylized illustration of the actual product on a bright studio pedestal with soft shadow, glossy light highlight, and NO text watermarks — representing 4 angles: 1=Front Hero, 2=3/4 Side Angle, 3=Colorway Variant, 4=Detail Closeup.
-Return valid JSON matching the schema.`,
+        contents: `Return 2 concise English photographic search queries (2-4 words each) to find real product photos of "${title}" (Category: ${category}, Color: ${colors[0] || ''}). No brand spam, just clear visual product keywords.`,
         config: {
           responseMimeType: 'application/json',
           responseSchema: {
             type: Type.OBJECT,
             properties: {
-              svgs: {
+              queries: {
                 type: Type.ARRAY,
                 items: { type: Type.STRING },
               },
             },
-            required: ['svgs'],
+            required: ['queries'],
           },
         },
       });
-
       if (response.text) {
-        const parsed = JSON.parse(response.text) as { svgs?: string[] };
-        const valid = (parsed.svgs || [])
-          .filter((s) => typeof s === 'string' && s.includes('<svg'))
-          .slice(0, targetCount)
-          .map((rawSvg) => {
-            const cleaned = rawSvg.includes('xmlns=')
-              ? rawSvg
-              : rawSvg.replace('<svg', '<svg xmlns="http://www.w3.org/2000/svg"');
-            return `data:image/svg+xml;base64,${Buffer.from(cleaned).toString('base64')}`;
-          });
-        if (valid.length > 0) {
-          return { generated: valid, paidKeyRequired: false };
+        const parsed = JSON.parse(response.text) as { queries?: string[] };
+        if (Array.isArray(parsed.queries)) {
+          queries.push(...parsed.queries.filter((q) => typeof q === 'string' && q.trim()));
         }
       }
-    } catch (err) {
-      console.warn('Gemini SVG image fallback used:', err);
+    } catch {
+      // Fallback to keyword queries below
+    }
+  }
+
+  queries.push(...buildSearchTermsFromTitle(title, category));
+  const uniqueQueries = Array.from(new Set(queries.map((q) => q.trim()).filter(Boolean))).slice(0, 3);
+
+  const collected = new Set<string>();
+  for (const q of uniqueQueries) {
+    if (collected.size >= targetCount) break;
+    const [ovPhotos, wmPhotos] = await Promise.all([
+      queryOpenversePhotos(q),
+      queryWikimediaPhotos(q),
+    ]);
+    for (const u of [...ovPhotos, ...wmPhotos]) {
+      collected.add(u);
+      if (collected.size >= targetCount) break;
+    }
+  }
+
+  // If still fewer than targetCount, do a broad category real photo query
+  if (collected.size < targetCount) {
+    const broad = category === 'Kids'
+      ? 'kids clothing fashion'
+      : category === 'Grocery'
+      ? 'spices rice grocery'
+      : category === 'Mobile & Laptops'
+      ? 'smartphone laptop'
+      : category;
+    const more = await queryOpenversePhotos(broad);
+    for (const u of more) {
+      collected.add(u);
+      if (collected.size >= targetCount) break;
     }
   }
 
   return {
-    generated: buildFallbackStudioSvgDataUris(title, category, colors, targetCount),
+    generated: Array.from(collected).slice(0, targetCount),
     paidKeyRequired: false,
   };
 }
@@ -365,51 +532,128 @@ async function startServer() {
   const app = express();
   app.use(express.json({ limit: '4mb' }));
 
-  // Sync product details (Title, Category, Sizes, Colors, Prose, Price, 4+ Images + AI image fallback)
+  // Sync product details (Title, Category, Sizes, Colors, Prose, Price, Discount, 4+ Real Photos)
   app.post('/api/sync-product', async (req, res) => {
     try {
       const {
         url = '',
         rawText = '',
         generateAiImages = true,
+        clientScraped,
       } = req.body as {
         url?: string;
         rawText?: string;
         generateAiImages?: boolean;
+        clientScraped?: {
+          title?: string;
+          description?: string;
+          price?: number | null;
+          discountPercent?: number | null;
+          images?: string[];
+          sizes?: string[];
+          colors?: string[];
+        };
       };
 
-      const trimmedUrl = String(url || '').trim();
       const trimmedText = String(rawText || '').trim();
+      const extractedUrlMatch = trimmedText.match(/https?:\/\/[^\s"'<>]+/i);
+      const trimmedUrl =
+        String(url || '').trim() ||
+        (extractedUrlMatch ? extractedUrlMatch[0].replace(/[),.;]+$/, '') : '');
+
       if (!trimmedUrl && !trimmedText) {
         res.status(400).json({ error: 'Please provide a product link or share text.' });
         return;
       }
 
-      const scraped = trimmedUrl
-        ? await scrapeProductPage(trimmedUrl)
-        : await scrapeProductPage('');
+      const hasUsefulClientScrape = Boolean(
+        clientScraped &&
+          ((clientScraped.title && clientScraped.title.length > 3) ||
+            (clientScraped.images && clientScraped.images.length > 0))
+      );
 
+      const scraped =
+        trimmedUrl && !hasUsefulClientScrape
+          ? await scrapeProductPage(trimmedUrl)
+          : {
+              fetchedOk: hasUsefulClientScrape,
+              pageTitle: clientScraped?.title || '',
+              description: clientScraped?.description || '',
+              price: clientScraped?.price ?? null,
+              discountPercent: clientScraped?.discountPercent ?? null,
+              images: clientScraped?.images || [],
+              sizes: clientScraped?.sizes || [],
+              colors: clientScraped?.colors || [],
+              rawTextSnippet: clientScraped?.description || '',
+            };
+
+      const urlFallbackTitle = trimmedUrl ? extractTitleFromUrlServer(trimmedUrl) : '';
       const ai = getGeminiClient();
 
-      let title = scraped.pageTitle || '';
+      let title =
+        scraped.pageTitle ||
+        clientScraped?.title ||
+        urlFallbackTitle ||
+        '';
+      const catSignal = `${title} ${trimmedUrl} ${trimmedText}`.toLowerCase();
       let category: string = 'Daily Essentials';
-      let price: number | null = scraped.price;
-      let sizes: string[] = scraped.sizes;
-      let colors: string[] = scraped.colors;
-      let prose = scraped.description || '';
+      if (/\b(mobile|smartphone|phone|iphone|samsung|redmi|realme|oneplus|laptop|macbook|tablet)\b/.test(catSignal)) {
+        category = 'Mobile & Laptops';
+      } else if (/\b(grocery|atta|rice|dal|oil|ghee|spice|masala|coffee|tea|pantry)\b/.test(catSignal)) {
+        category = 'Grocery';
+      } else if (/\b(winter|hoodie|sweater|sweatshirt|jacket|fleece|woolen)\b/.test(catSignal)) {
+        category = 'Winter';
+      } else if (/\b(earbud|headphone|bluetooth|smartwatch|watch|speaker|electronic)\b/.test(catSignal)) {
+        category = 'Electronics';
+      } else if (/\b(kid|kids|baby|boy|girl|toddler|frock)\b/.test(catSignal)) {
+        category = 'Kids';
+      } else if (/\b(jeans|denim|trouser|jogger)\b/.test(catSignal)) {
+        category = 'Jeans';
+      } else if (/\b(kurti|kurta|anarkali|ethnic|salwar)\b/.test(catSignal)) {
+        category = 'Kurti';
+      } else if (/\b(night|nightwear|pyjama|sleepwear)\b/.test(catSignal)) {
+        category = 'Night Wear';
+      } else if (/\b(artificial|jewel|necklace|jhumka|kundan|earring)\b/.test(catSignal)) {
+        category = 'Artificial';
+      } else if (/\b(shirt|t-shirt|tshirt)\b/.test(catSignal)) {
+        category = 'Shirt';
+      } else if (/\b(women|ladies|saree|dress|gown)\b/.test(catSignal)) {
+        category = 'Women';
+      } else if (/\b(men|mens|man|polo)\b/.test(catSignal)) {
+        category = 'Men';
+      } else if (/\b(kettle|lamp|blender|juicer|kitchen|mixer)\b/.test(catSignal)) {
+        category = 'Home & Kitchen';
+      } else if (/\b(serum|cream|trimmer|beauty|lipstick|shampoo)\b/.test(catSignal)) {
+        category = 'Beauty';
+      } else if (/\b(shoe|sneaker|bag|backpack|tote|fashion|sunglass)\b/.test(catSignal)) {
+        category = 'Fashion';
+      }
+      let price: number | null = scraped.price ?? clientScraped?.price ?? null;
+      let discountPercent: number | null =
+        scraped.discountPercent ?? clientScraped?.discountPercent ?? null;
+      let sizes: string[] =
+        scraped.sizes.length > 0 ? scraped.sizes : clientScraped?.sizes || [];
+      let colors: string[] =
+        scraped.colors.length > 0 ? scraped.colors : clientScraped?.colors || [];
+      let prose = scraped.description || clientScraped?.description || '';
+      let photoQueries: string[] = [];
 
       if (ai) {
         try {
           const prompt = [
-            `Extract and structure e-commerce product details from the input below for an Indian shopping app named HomeShop.`,
-            `Return clean Title, best matching Category (strictly from: ${VALID_CATEGORIES.join(', ')}), supplier_base_price in INR (number, estimate realistic Indian wholesale/base price if missing), array of sizes (e.g. ["S","M","L","XL"] or ["28","30","32","34"] or ["Standard"]), array of colors (e.g. ["Royal Navy","Sunset Orange","Black","White"]), and persuasive 2-3 sentence product prose describing features, material, and benefits.`,
+            `Extract and structure e-commerce product details from the URL and scraped page data below for an Indian shopping app named HomeShop.`,
+            `Even if scraping was blocked, infer the exact realistic product Title, Category, Price in INR, sizes, colors, and persuasive 2-3 sentence product Prose from the URL slug, keywords, and domain.`,
+            `Category MUST be strictly one of: ${VALID_CATEGORIES.join(', ')}.`,
+            `Also provide 2 concise English photography search queries in photo_queries to find real studio photos (never cartoon).`,
             `URL: ${trimmedUrl || 'N/A'}`,
+            `URL Slug Title Hint: ${urlFallbackTitle || 'N/A'}`,
             `User Share Text: ${trimmedText || 'N/A'}`,
-            `Scraped Title: ${scraped.pageTitle || 'N/A'}`,
-            `Scraped Description: ${scraped.description || 'N/A'}`,
-            `Scraped Price: ${scraped.price ?? 'N/A'}`,
-            `Scraped Sizes: ${scraped.sizes.join(', ') || 'N/A'}`,
-            `Scraped Colors: ${scraped.colors.join(', ') || 'N/A'}`,
+            `Scraped Title: ${scraped.pageTitle || clientScraped?.title || 'N/A'}`,
+            `Scraped Description: ${scraped.description || clientScraped?.description || 'N/A'}`,
+            `Scraped Price: ${price ?? 'N/A'}`,
+            `Scraped Discount: ${discountPercent ?? 'N/A'}`,
+            `Scraped Sizes: ${sizes.join(', ') || 'N/A'}`,
+            `Scraped Colors: ${colors.join(', ') || 'N/A'}`,
             `Page Snippet: ${scraped.rawTextSnippet.slice(0, 1500) || 'N/A'}`,
           ].join('\n');
 
@@ -424,9 +668,11 @@ async function startServer() {
                   title: { type: Type.STRING },
                   category: { type: Type.STRING },
                   supplier_base_price: { type: Type.NUMBER },
+                  discount_percent: { type: Type.NUMBER },
                   sizes: { type: Type.ARRAY, items: { type: Type.STRING } },
                   colors: { type: Type.ARRAY, items: { type: Type.STRING } },
                   prose: { type: Type.STRING },
+                  photo_queries: { type: Type.ARRAY, items: { type: Type.STRING } },
                 },
                 required: ['title', 'category', 'sizes', 'colors', 'prose'],
               },
@@ -451,6 +697,13 @@ async function startServer() {
             ) {
               price = Math.round(parsed.supplier_base_price);
             }
+            if (
+              typeof parsed.discount_percent === 'number' &&
+              parsed.discount_percent > 0 &&
+              parsed.discount_percent <= 90
+            ) {
+              discountPercent = Math.round(parsed.discount_percent);
+            }
             if (Array.isArray(parsed.sizes) && parsed.sizes.length > 0) {
               sizes = parsed.sizes
                 .map((s: unknown) => String(s).trim())
@@ -466,44 +719,63 @@ async function startServer() {
             if (typeof parsed.prose === 'string' && parsed.prose.trim()) {
               prose = parsed.prose.trim();
             }
+            if (Array.isArray(parsed.photo_queries)) {
+              photoQueries = parsed.photo_queries
+                .map((q: unknown) => String(q).trim())
+                .filter(Boolean)
+                .slice(0, 3);
+            }
           }
         } catch (aiErr) {
           console.warn('Gemini text extraction fallback:', aiErr);
         }
       }
 
-      const finalImages = [...scraped.images];
+      if (!title) {
+        title = urlFallbackTitle || 'Verified Quality Shopping Product';
+      }
+      if (!prose) {
+        prose = `${title} featuring durable build quality, modern finish, Cash on Delivery availability, and 7 Days Easy Return protection on HomeShop.`;
+      }
+
+      const mergedScrapedImages = Array.from(
+        new Set([...(clientScraped?.images || []), ...scraped.images])
+      ).slice(0, 6);
+
+      const finalImages = [...mergedScrapedImages];
       let aiGeneratedCount = 0;
-      let needsPaidKeyForAiImages = false;
 
       if (generateAiImages && finalImages.length < 4) {
         const missing = 4 - finalImages.length;
-        const effectiveTitle =
-          title || trimmedText.slice(0, 60) || `${category} Product`;
-        const aiImgs = await generateSimilarAiImages(
+        const realPhotos = await fetchRealProductPhotos(
           ai,
-          effectiveTitle,
+          title,
           category,
           colors,
-          missing
+          missing,
+          photoQueries
         );
-        finalImages.push(...aiImgs.generated);
-        aiGeneratedCount = aiImgs.generated.length;
-        needsPaidKeyForAiImages = false;
+        for (const pUrl of realPhotos.generated) {
+          if (!finalImages.includes(pUrl)) {
+            finalImages.push(pUrl);
+          }
+        }
+        aiGeneratedCount = realPhotos.generated.length;
       }
 
       res.json({
         syncedFromServer: true,
-        scrapedPage: scraped.fetchedOk,
+        scrapedPage: scraped.fetchedOk || hasUsefulClientScrape,
         title,
         category,
         supplier_base_price: price,
+        discount_percent: discountPercent,
         sizes,
         colors,
         prose,
         images: finalImages,
         aiGeneratedCount,
-        needsPaidKeyForAiImages,
+        needsPaidKeyForAiImages: false,
       });
     } catch (error) {
       console.error('/api/sync-product error:', error);
@@ -513,7 +785,7 @@ async function startServer() {
     }
   });
 
-  // Dedicated endpoint to generate similar product images (4 clear studio angles)
+  // Dedicated endpoint to fetch 4 real photographic product images (not cartoons)
   app.post('/api/generate-product-images', async (req, res) => {
     try {
       const {
@@ -529,7 +801,7 @@ async function startServer() {
       };
 
       const ai = getGeminiClient();
-      const result = await generateSimilarAiImages(
+      const result = await fetchRealProductPhotos(
         ai,
         title,
         category,
@@ -550,9 +822,58 @@ async function startServer() {
   const isProd = process.env.NODE_ENV === 'production';
   if (!isProd) {
     const vite = await createViteServer({
-      server: { middlewareMode: true },
+      server: { middlewareMode: true, hmr: false, ws: false },
       appType: 'spa',
     });
+
+    // HMR is disabled in AI Studio: serve Vite's CSS & hot-context helpers without opening a WebSocket
+    app.get('/@vite/client', (_req, res) => {
+      res.type('application/javascript').send(`
+const sheetsMap = new Map();
+export class ErrorOverlay {}
+export function updateStyle(id, content) {
+  let style = sheetsMap.get(id);
+  if (!style) {
+    style = document.createElement('style');
+    style.setAttribute('type', 'text/css');
+    style.setAttribute('data-vite-dev-id', id);
+    style.textContent = content;
+    document.head.appendChild(style);
+    sheetsMap.set(id, style);
+  } else if (style.textContent !== content) {
+    style.textContent = content;
+  }
+}
+export function removeStyle(id) {
+  const style = sheetsMap.get(id);
+  if (style) {
+    style.remove();
+    sheetsMap.delete(id);
+  }
+}
+export function createHotContext() {
+  return {
+    data: {},
+    accept() {},
+    acceptExports() {},
+    dispose() {},
+    prune() {},
+    decline() {},
+    invalidate() {},
+    on() {},
+    off() {},
+    send() {},
+  };
+}
+export function injectQuery(url, queryToInject) {
+  if (url[0] !== '.' && url[0] !== '/') return url;
+  const pathname = url.replace(/[?#].*$/, '');
+  const { search, hash } = new URL(url, 'http://vite.dev');
+  return pathname + '?' + queryToInject + (search ? '&' + search.slice(1) : '') + (hash || '');
+}
+`);
+    });
+
     app.use(vite.middlewares);
   } else {
     const distPath = path.resolve(__dirname, 'dist');

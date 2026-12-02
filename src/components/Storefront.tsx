@@ -1,6 +1,9 @@
-import React, { useMemo, useRef, useState } from 'react';
+import React, { useEffect, useMemo, useRef, useState } from 'react';
+import { motion } from 'motion/react';
 import {
   Check,
+  ChevronLeft,
+  ChevronRight,
   Heart,
   Layers,
   LayoutGrid,
@@ -21,10 +24,19 @@ import {
   Product,
   ProductCategory,
 } from '../types';
-import { formatINR, getCustomerProductPricing } from '../utils/pricing';
-import { ensureFourProductImages } from '../utils/storage';
+import {
+  calculateThanksCardsEarned,
+  formatINR,
+  getCustomerProductPricing,
+} from '../utils/pricing';
+import { ensureFourProductImages, storage } from '../utils/storage';
 import { ProductIllustration } from './ProductIllustration';
 import { TimeBanner } from './TimeBanner';
+import { TrustHighlightsBar } from './TrustHighlightsBar';
+import {
+  FALLBACK_CATEGORY_THUMB,
+  getCategoryPhoto,
+} from '../utils/categoryPhotos';
 
 interface StorefrontProps {
   products: Product[];
@@ -89,15 +101,17 @@ const CATEGORY_BADGE_COLORS: Record<string, string> = {
   Kids: 'bg-amber-100 text-amber-800 border-amber-200',
   Men: 'bg-indigo-100 text-indigo-800 border-indigo-200',
   Women: 'bg-rose-100 text-rose-800 border-rose-200',
+  Winter: 'bg-orange-100 text-orange-800 border-orange-200',
+  Grocery: 'bg-lime-100 text-lime-800 border-lime-200',
+  Electronics: 'bg-cyan-100 text-cyan-800 border-cyan-200',
+  'Mobile & Laptops': 'bg-blue-100 text-blue-900 border-blue-200',
+  Fashion: 'bg-fuchsia-100 text-fuchsia-800 border-fuchsia-200',
+  Artificial: 'bg-pink-100 text-pink-800 border-pink-200',
   Jeans: 'bg-blue-100 text-blue-800 border-blue-200',
   Shirt: 'bg-sky-100 text-sky-800 border-sky-200',
   'Night Wear': 'bg-violet-100 text-violet-800 border-violet-200',
-  Winter: 'bg-orange-100 text-orange-800 border-orange-200',
   Kurti: 'bg-emerald-100 text-emerald-800 border-emerald-200',
-  Artificial: 'bg-pink-100 text-pink-800 border-pink-200',
-  Electronics: 'bg-cyan-100 text-cyan-800 border-cyan-200',
   'Home & Kitchen': 'bg-orange-100 text-orange-800 border-orange-200',
-  Fashion: 'bg-fuchsia-100 text-fuchsia-800 border-fuchsia-200',
   'Daily Essentials': 'bg-teal-100 text-teal-800 border-teal-200',
   Beauty: 'bg-rose-100 text-rose-800 border-rose-200',
 };
@@ -134,6 +148,86 @@ export const Storefront: React.FC<StorefrontProps> = ({
   const [isSyncingItems, setIsSyncingItems] = useState(false);
   const [syncDoneMsg, setSyncDoneMsg] = useState(false);
   const searchInputRef = useRef<HTMLInputElement>(null);
+  const [categoryLayout, setCategoryLayout] = useState<'all-grid' | 'row'>('all-grid');
+  const categoryStripRef = useRef<HTMLDivElement>(null);
+  const [canScrollLeft, setCanScrollLeft] = useState(false);
+  const [canScrollRight, setCanScrollRight] = useState(true);
+
+  const updateCategoryArrows = () => {
+    const el = categoryStripRef.current;
+    if (!el) return;
+    setCanScrollLeft(el.scrollLeft > 8);
+    setCanScrollRight(el.scrollLeft + el.clientWidth < el.scrollWidth - 8);
+  };
+
+  useEffect(() => {
+    updateCategoryArrows();
+    window.addEventListener('resize', updateCategoryArrows);
+    return () => window.removeEventListener('resize', updateCategoryArrows);
+  }, []);
+
+  const scrollCategories = (direction: 'left' | 'right') => {
+    const el = categoryStripRef.current;
+    if (!el) return;
+    el.scrollBy({
+      left: direction === 'right' ? 220 : -220,
+      behavior: 'smooth',
+    });
+  };
+
+  const [recentSearches, setRecentSearches] = useState<string[]>(() =>
+    storage.loadRecentSearches()
+  );
+
+  const recordSearchTerm = (rawTerm: string) => {
+    const clean = rawTerm.trim();
+    if (clean.length < 2) return;
+    setRecentSearches((prev) => {
+      const next = [
+        clean,
+        ...prev.filter((item) => item.toLowerCase() !== clean.toLowerCase()),
+      ].slice(0, 8);
+      storage.saveRecentSearches(next);
+      return next;
+    });
+  };
+
+  useEffect(() => {
+    const trimmed = searchQuery.trim();
+    if (trimmed.length < 2) return;
+    const handle = window.setTimeout(() => {
+      recordSearchTerm(trimmed);
+    }, 650);
+    return () => window.clearTimeout(handle);
+  }, [searchQuery]);
+
+  const clearRecentSearches = () => {
+    setRecentSearches([]);
+    storage.saveRecentSearches([]);
+  };
+
+  const scoreProductBySearches = (product: Product, terms: string[]): number => {
+    if (terms.length === 0) return 0;
+    const haystack = `${product.title} ${product.category} ${product.description} ${
+      product.prose || ''
+    } ${(product.colors || []).join(' ')}`.toLowerCase();
+
+    let score = 0;
+    terms.forEach((term, idx) => {
+      const weight = Math.max(1, terms.length - idx);
+      const lowerTerm = term.toLowerCase();
+      if (haystack.includes(lowerTerm)) {
+        score += weight * 10;
+      }
+      const words = lowerTerm.split(/\s+/).filter((w) => w.length >= 2);
+      for (const word of words) {
+        if (product.title.toLowerCase().includes(word)) score += weight * 4;
+        else if (product.category.toLowerCase().includes(word)) score += weight * 3;
+        else if (haystack.includes(word)) score += weight * 2;
+      }
+    });
+    return score;
+  };
 
   const baseList = useMemo(() => {
     if (wishlistOnly) {
@@ -161,17 +255,41 @@ export const Storefront: React.FC<StorefrontProps> = ({
 
   const filteredProducts = useMemo(() => {
     const q = searchQuery.trim().toLowerCase();
-    return baseList.filter((p) => {
+    const matched = baseList.filter((p) => {
       const matchesCat =
         selectedCategory === 'All' || p.category === selectedCategory;
       const matchesQuery =
         !q ||
         p.title.toLowerCase().includes(q) ||
         p.category.toLowerCase().includes(q) ||
+        (p.prose || '').toLowerCase().includes(q) ||
         p.description.toLowerCase().includes(q);
       return matchesCat && matchesQuery;
     });
-  }, [baseList, selectedCategory, searchQuery]);
+
+    if (recentSearches.length === 0) return matched;
+    return [...matched].sort(
+      (a, b) =>
+        scoreProductBySearches(b, recentSearches) -
+        scoreProductBySearches(a, recentSearches)
+    );
+  }, [baseList, selectedCategory, searchQuery, recentSearches]);
+
+  const suggestedProducts = useMemo(() => {
+    if (baseList.length === 0) return [];
+    if (recentSearches.length > 0) {
+      const scored = baseList
+        .map((p) => ({
+          product: p,
+          score: scoreProductBySearches(p, recentSearches),
+        }))
+        .sort((a, b) => b.score - a.score);
+      return scored.slice(0, 8).map((s) => s.product);
+    }
+    return [...baseList]
+      .sort((a, b) => b.rating - a.rating)
+      .slice(0, 8);
+  }, [baseList, recentSearches]);
 
   const groupedSections = useMemo(() => {
     return CATEGORY_GROUPS.map((group) => ({
@@ -228,23 +346,25 @@ export const Storefront: React.FC<StorefrontProps> = ({
       CATEGORY_BADGE_COLORS[product.category] ||
       'bg-slate-100 text-navy-900 border-slate-200';
 
+    const earnedCards = calculateThanksCardsEarned(pricing.finalPrice);
+
     return (
       <article
         key={product.id}
         onClick={() => openDetailModal(product)}
-        className="group min-w-0 bg-white border border-orange-200/70 hover:border-orange-400 rounded-2xl overflow-hidden flex flex-col justify-between shadow-sm hover:shadow-xl hover:shadow-orange-500/10 transition-all cursor-pointer"
+        className="group min-w-0 bg-white border border-orange-200/80 hover:border-orange-500 rounded-2xl overflow-hidden flex flex-col justify-between shadow-sm hover:shadow-xl hover:shadow-orange-500/15 transition-all cursor-pointer"
       >
         <div className="min-w-0">
-          {/* Big, Clear, Shining Product Image Stage */}
-          <div className="relative h-40 sm:h-52 border-b border-orange-100 overflow-hidden bg-white">
+          {/* Big, Clear, Bright Product Image Stage (4 Showcase Grid) */}
+          <div className="relative h-48 sm:h-64 border-b border-orange-100 overflow-hidden bg-gradient-to-b from-white via-amber-50/20 to-white">
             <ProductIllustration
               imageUrl={activeImage}
               title={product.title}
-              className="!p-2 sm:!p-3"
+              className="!p-2 sm:!p-3 brightness-[1.03] contrast-[1.03]"
             />
 
             {/* Top-Left Colorful Discount Pill */}
-            <span className="absolute top-2 left-2 z-20 px-2 py-0.5 rounded-lg bg-gradient-to-r from-orange-500 to-rose-500 text-white text-[10px] font-extrabold shadow-sm">
+            <span className="absolute top-2 left-2 z-20 px-2 py-0.5 rounded-lg bg-gradient-to-r from-orange-500 to-rose-500 text-white text-[10px] sm:text-xs font-black shadow-sm">
               {pricing.appDiscountPercent}% OFF
             </span>
 
@@ -291,28 +411,34 @@ export const Storefront: React.FC<StorefrontProps> = ({
                   e.stopPropagation();
                   setCardImageIdx((prev) => ({ ...prev, [product.id]: idx }));
                 }}
-                className={`h-8 sm:h-10 rounded-lg overflow-hidden border transition-all cursor-pointer ${
+                className={`h-9 sm:h-11 rounded-lg overflow-hidden border transition-all cursor-pointer ${
                   activeIdx === idx
                     ? 'border-orange-500 ring-2 ring-orange-300/60 scale-[1.03]'
-                    : 'border-slate-200 opacity-75 hover:opacity-100'
+                    : 'border-slate-200 opacity-80 hover:opacity-100'
                 }`}
               >
                 <ProductIllustration
                   imageUrl={thumbUrl}
                   title={`${product.title} view ${idx + 1}`}
-                  className="!p-0.5"
+                  className="!p-0.5 brightness-[1.03]"
                 />
               </button>
             ))}
           </div>
 
-          {/* Product Details, Colors & Sizes */}
+          {/* Product Details & Full Description in Clear Small Font */}
           <div className="p-2.5 sm:p-3.5 space-y-1.5 min-w-0">
             <div className="flex items-center justify-between gap-1 min-w-0">
               <span
-                className={`px-2 py-0.5 rounded-md border text-[9px] sm:text-[10px] font-bold truncate ${badgeColor}`}
+                className={`inline-flex items-center gap-1 pl-0.5 pr-2 py-0.5 rounded-full border text-[9px] sm:text-[10px] font-bold truncate ${badgeColor}`}
               >
-                {product.category}
+                <img
+                  src={getCategoryPhoto(product.category)}
+                  alt={product.category}
+                  loading="eager"
+                  className="w-3.5 h-3.5 rounded-full object-cover object-top shrink-0"
+                />
+                <span className="truncate">{product.category}</span>
               </span>
               <span className="inline-flex items-center gap-0.5 text-[10px] sm:text-xs font-bold text-amber-600 tabular-nums shrink-0">
                 <Star className="w-3 h-3 text-amber-500 fill-amber-500" />
@@ -320,11 +446,16 @@ export const Storefront: React.FC<StorefrontProps> = ({
               </span>
             </div>
 
-            <h3 className="text-xs sm:text-sm font-bold text-navy-900 leading-snug line-clamp-2 min-h-[2rem] sm:min-h-[2.4rem] group-hover:text-orange-600 transition-colors">
+            <h3 className="text-xs sm:text-sm font-extrabold text-navy-900 leading-snug line-clamp-2 group-hover:text-orange-600 transition-colors">
               {product.title}
             </h3>
 
-            {/* Sizes & Colors Preview */}
+            {/* Full Description & Details in Small Readable Font */}
+            <p className="text-[10px] sm:text-[11px] text-slate-600 leading-snug line-clamp-3">
+              {product.prose || product.description}
+            </p>
+
+            {/* Sizes & Colors + Stock in Small Font */}
             <div className="flex items-center justify-between gap-1.5 pt-0.5 min-w-0">
               {product.colors && product.colors.length > 0 && (
                 <div className="flex items-center gap-1 shrink-0" title={product.colors.join(', ')}>
@@ -337,34 +468,41 @@ export const Storefront: React.FC<StorefrontProps> = ({
                 </div>
               )}
               {product.sizes && product.sizes.length > 0 && (
-                <span className="text-[9px] sm:text-[10px] font-semibold text-slate-500 truncate">
-                  {product.sizes.slice(0, 4).join(' · ')}
+                <span className="text-[9px] sm:text-[10px] font-bold text-slate-500 truncate">
+                  Size: {product.sizes.slice(0, 4).join(' · ')}
                 </span>
               )}
             </div>
 
-            {/* Pricing */}
-            <div className="flex items-baseline gap-1.5 flex-wrap pt-0.5">
-              <span className="text-sm sm:text-base font-black text-navy-900 tabular-nums">
-                {formatINR(pricing.listingPrice)}
-              </span>
-              <span className="text-[10px] sm:text-xs text-slate-400 line-through tabular-nums">
-                {formatINR(pricing.mrp)}
-              </span>
-              <span className="text-[9px] sm:text-[10px] font-extrabold text-emerald-700">
-                Save {pricing.appDiscountPercent}% App
+            {/* Pricing & Thanks Cards Earned */}
+            <div className="flex items-baseline justify-between gap-1 flex-wrap pt-0.5">
+              <div className="flex items-baseline gap-1.5 flex-wrap">
+                <span className="text-sm sm:text-base font-black text-navy-900 tabular-nums">
+                  {formatINR(pricing.finalPrice)}
+                </span>
+                <span className="text-[10px] sm:text-xs text-slate-400 line-through tabular-nums">
+                  {formatINR(pricing.mrp)}
+                </span>
+              </div>
+              <span className="text-[9px] sm:text-[10px] font-black text-emerald-700">
+                Save {pricing.appDiscountPercent}%
+                {earnedCards > 0 ? ` · +${earnedCards} Cards` : ''}
               </span>
             </div>
+
+            <p className="text-[9px] font-bold text-indigo-700 truncate">
+              Free COD · 7 Days Easy Return · {product.stock_quantity} left
+            </p>
           </div>
         </div>
 
-        {/* Colorful Add to Cart & Buy Now CTAs */}
-        <div className="px-2 pb-2.5 sm:px-3.5 sm:pb-3.5 grid grid-cols-2 gap-1.5">
+        {/* Slightly Raised & Larger Add Cart & Buy Now CTAs */}
+        <div className="px-2 pb-3 sm:px-3.5 sm:pb-4 pt-1 grid grid-cols-2 gap-2">
           <button
             type="button"
             disabled={isOutOfStock}
             onClick={(e) => handleQuickAdd(e, product)}
-            className={`h-8 sm:h-9 px-1.5 rounded-xl text-[10px] sm:text-xs font-bold flex items-center justify-center gap-1 shadow-xs transition-all cursor-pointer disabled:opacity-50 whitespace-nowrap ${
+            className={`h-10 px-2 rounded-xl text-[11px] sm:text-xs font-extrabold flex items-center justify-center gap-1 shadow-sm transition-all cursor-pointer disabled:opacity-50 whitespace-nowrap ${
               isAdded
                 ? 'bg-emerald-600 text-white'
                 : 'bg-navy-900 hover:bg-indigo-800 text-white'
@@ -372,12 +510,12 @@ export const Storefront: React.FC<StorefrontProps> = ({
           >
             {isAdded ? (
               <>
-                <Check className="w-3 h-3 sm:w-3.5 sm:h-3.5 shrink-0" />
+                <Check className="w-3.5 h-3.5 sm:w-4 sm:h-4 shrink-0" />
                 <span>Added</span>
               </>
             ) : (
               <>
-                <ShoppingCart className="w-3 h-3 sm:w-3.5 sm:h-3.5 shrink-0" />
+                <ShoppingCart className="w-3.5 h-3.5 sm:w-4 sm:h-4 shrink-0" />
                 <span>{isOutOfStock ? 'Out' : 'Add Cart'}</span>
               </>
             )}
@@ -395,7 +533,7 @@ export const Storefront: React.FC<StorefrontProps> = ({
                 product.colors?.[0]
               );
             }}
-            className="h-8 sm:h-9 px-1.5 rounded-xl bg-gradient-to-r from-orange-500 to-rose-500 hover:brightness-110 text-white text-[10px] sm:text-xs font-extrabold flex items-center justify-center shadow-xs transition-all cursor-pointer disabled:opacity-50 whitespace-nowrap"
+            className="h-10 px-2 rounded-xl bg-gradient-to-r from-orange-500 to-rose-500 hover:brightness-110 text-white text-[11px] sm:text-xs font-black flex items-center justify-center shadow-sm transition-all cursor-pointer disabled:opacity-50 whitespace-nowrap"
           >
             Buy Now
           </button>
@@ -405,7 +543,10 @@ export const Storefront: React.FC<StorefrontProps> = ({
   };
 
   return (
-    <div className="space-y-3 sm:space-y-5 pb-20 lg:pb-12 w-full min-w-0">
+    <div className="space-y-3.5 sm:space-y-5 pb-28 lg:pb-14 w-full min-w-0">
+      {/* Persistent Trust Highlights (COD, 7 Days Easy Return, Superfast Refund, 24x7 Support) */}
+      <TrustHighlightsBar />
+
       {!wishlistOnly && (
         <TimeBanner onSelectCategory={(cat) => setSelectedCategory(cat)} />
       )}
@@ -472,6 +613,34 @@ export const Storefront: React.FC<StorefrontProps> = ({
             )}
           </div>
 
+          {recentSearches.length > 0 && (
+            <div className="flex items-center gap-1.5 overflow-x-auto no-scrollbar pt-1.5">
+              <span className="text-[9px] sm:text-[10px] font-black text-emerald-700 whitespace-nowrap shrink-0">
+                Your Searches:
+              </span>
+              {recentSearches.map((term) => (
+                <button
+                  key={term}
+                  type="button"
+                  onClick={() => {
+                    setSearchQuery(term);
+                    recordSearchTerm(term);
+                  }}
+                  className="px-2 py-0.5 rounded-lg bg-orange-50 border border-orange-200 hover:bg-orange-500 hover:text-white text-[9px] sm:text-[10px] font-bold text-navy-900 whitespace-nowrap shrink-0 transition-colors cursor-pointer"
+                >
+                  {term}
+                </button>
+              ))}
+              <button
+                type="button"
+                onClick={clearRecentSearches}
+                className="text-[9px] font-bold text-slate-400 hover:text-rose-600 whitespace-nowrap shrink-0 ml-auto cursor-pointer"
+              >
+                Clear
+              </button>
+            </div>
+          )}
+
           {showSuggestions && suggestions.length > 0 && (
             <div className="absolute left-0 right-0 top-11 z-30 bg-white border border-orange-200 rounded-xl shadow-xl overflow-hidden">
               <div className="px-3 py-1.5 bg-orange-50 border-b border-orange-100 text-[10px] font-bold text-orange-700">
@@ -486,6 +655,7 @@ export const Storefront: React.FC<StorefrontProps> = ({
                         type="button"
                         onMouseDown={(e) => {
                           e.preventDefault();
+                          recordSearchTerm(item.title);
                           setSearchQuery(item.title);
                           setShowSuggestions(false);
                           openDetailModal(item);
@@ -521,40 +691,238 @@ export const Storefront: React.FC<StorefrontProps> = ({
           )}
         </div>
 
-        {/* Wrapped Colorful Category Tabs */}
-        <div
-          role="tablist"
-          aria-label="Product categories"
-          className="flex flex-wrap items-center gap-1.5"
-        >
-          {ALL_CATEGORY_TABS.map((cat) => {
-            const active = selectedCategory === cat;
-            return (
+        {/* Animated Ultra-Realistic Round Category Photos — All 17 Visible Grid + Slide Strip Toggle */}
+        <div className="relative group/catstrip">
+          <div className="flex items-center justify-between px-0.5 pb-1.5 gap-2">
+            <span className="text-[10px] sm:text-xs font-extrabold text-navy-900 uppercase tracking-wide flex items-center gap-1">
+              <Sparkles className="w-3 h-3 text-orange-500" />
+              All Categories ({ALL_CATEGORY_TABS.length})
+            </span>
+            <div className="flex items-center gap-1.5">
               <button
-                key={cat}
                 type="button"
-                role="tab"
-                aria-selected={active}
-                onClick={() => setSelectedCategory(cat)}
-                className={`px-2.5 py-1 sm:px-3 sm:py-1.5 rounded-xl text-[10px] sm:text-xs font-bold whitespace-nowrap transition-all cursor-pointer ${
-                  active
-                    ? 'bg-gradient-to-r from-orange-500 via-rose-500 to-navy-900 text-white shadow-sm'
-                    : 'bg-slate-100 text-slate-700 hover:bg-orange-100 hover:text-orange-700'
-                }`}
+                onClick={() =>
+                  setCategoryLayout((prev) =>
+                    prev === 'all-grid' ? 'row' : 'all-grid'
+                  )
+                }
+                className="px-2 h-6 sm:h-7 rounded-full border border-orange-300 bg-orange-50 hover:bg-orange-500 hover:text-white text-orange-700 text-[10px] font-extrabold transition-colors cursor-pointer whitespace-nowrap"
               >
-                {cat}
+                {categoryLayout === 'all-grid' ? 'Slide Row' : 'Show All 17'}
               </button>
-            );
-          })}
+              {categoryLayout === 'row' && (
+                <>
+                  <button
+                    type="button"
+                    onClick={() => scrollCategories('left')}
+                    disabled={!canScrollLeft}
+                    aria-label="Scroll categories left"
+                    className={`w-6 h-6 sm:w-7 sm:h-7 rounded-full border flex items-center justify-center transition-all cursor-pointer ${
+                      canScrollLeft
+                        ? 'bg-white border-orange-300 text-orange-600 hover:bg-orange-500 hover:text-white shadow-xs'
+                        : 'bg-slate-50 border-slate-200 text-slate-300 cursor-default'
+                    }`}
+                  >
+                    <ChevronLeft className="w-3.5 h-3.5 sm:w-4 sm:h-4" />
+                  </button>
+                  <button
+                    type="button"
+                    onClick={() => scrollCategories('right')}
+                    disabled={!canScrollRight}
+                    aria-label="Scroll categories right for more"
+                    className={`px-2 h-6 sm:h-7 rounded-full border text-[10px] font-extrabold flex items-center gap-0.5 transition-all cursor-pointer ${
+                      canScrollRight
+                        ? 'bg-gradient-to-r from-orange-500 to-rose-500 border-orange-500 text-white shadow-sm animate-pulse'
+                        : 'bg-slate-50 border-slate-200 text-slate-300 cursor-default'
+                    }`}
+                  >
+                    <span className="hidden sm:inline">More</span>
+                    <ChevronRight className="w-3.5 h-3.5 sm:w-4 sm:h-4" />
+                  </button>
+                </>
+              )}
+            </div>
+          </div>
+
+          {categoryLayout === 'row' && canScrollLeft && (
+            <button
+              type="button"
+              onClick={() => scrollCategories('left')}
+              aria-label="Previous categories"
+              className="flex absolute left-0 top-1/2 -translate-y-1/2 z-20 w-7 h-7 sm:w-8 sm:h-8 rounded-full bg-white/95 border border-orange-300 text-orange-600 shadow-md items-center justify-center hover:bg-orange-500 hover:text-white transition-colors cursor-pointer"
+            >
+              <ChevronLeft className="w-4 h-4" />
+            </button>
+          )}
+
+          {categoryLayout === 'row' && canScrollRight && (
+            <motion.button
+              type="button"
+              onClick={() => scrollCategories('right')}
+              aria-label="Next categories"
+              animate={{ x: [0, 3, 0] }}
+              transition={{ duration: 1.4, repeat: Infinity, ease: 'easeInOut' }}
+              className="flex absolute right-0 top-1/2 -translate-y-1/2 z-20 w-7 h-7 sm:w-8 sm:h-8 rounded-full bg-gradient-to-r from-orange-500 to-rose-500 text-white shadow-lg items-center justify-center ring-2 ring-white cursor-pointer"
+            >
+              <ChevronRight className="w-4 h-4" />
+            </motion.button>
+          )}
+
+          <div
+            ref={categoryStripRef}
+            onScroll={updateCategoryArrows}
+            role="tablist"
+            aria-label="Product categories with ultra realistic photos"
+            className={
+              categoryLayout === 'all-grid'
+                ? 'grid grid-cols-5 sm:grid-cols-6 md:grid-cols-9 gap-x-1.5 gap-y-2.5 pt-1 pb-1'
+                : 'flex items-start gap-2.5 sm:gap-3.5 overflow-x-auto no-scrollbar pt-1 pb-1.5 px-1'
+            }
+          >
+            {ALL_CATEGORY_TABS.map((cat, idx) => {
+              const active = selectedCategory === cat;
+              const photoSrc = getCategoryPhoto(cat);
+              return (
+                <motion.button
+                  key={cat}
+                  type="button"
+                  role="tab"
+                  aria-selected={active}
+                  onClick={() => setSelectedCategory(cat)}
+                  whileHover={{ y: -2, scale: 1.04 }}
+                  whileTap={{ scale: 0.96 }}
+                  className={`flex flex-col items-center gap-1 group cursor-pointer ${
+                    categoryLayout === 'row' ? 'shrink-0 w-16 sm:w-20' : 'w-full min-w-0'
+                  }`}
+                >
+                  <motion.div
+                    animate={
+                      active
+                        ? { scale: [1.03, 1.08, 1.03], y: [0, -2, 0] }
+                        : { y: [0, -1.5, 0] }
+                    }
+                    transition={{
+                      duration: 2.8,
+                      repeat: Infinity,
+                      delay: (idx % 6) * 0.25,
+                      ease: 'easeInOut',
+                    }}
+                    className={`w-12 h-12 sm:w-15 sm:h-15 aspect-square rounded-full p-0.5 overflow-hidden transition-all shadow-sm ${
+                      active
+                        ? 'bg-gradient-to-tr from-orange-500 via-rose-500 to-indigo-600 ring-2 ring-orange-300 shadow-orange-500/30 shadow-md'
+                        : 'bg-gradient-to-tr from-orange-300 via-amber-200 to-sky-300 group-hover:from-orange-500 group-hover:to-rose-500'
+                    }`}
+                  >
+                    <img
+                      src={photoSrc}
+                      alt={cat}
+                      loading="eager"
+                      decoding="async"
+                      referrerPolicy="no-referrer"
+                      onError={(e) => {
+                        const img = e.currentTarget;
+                        if (img.src !== FALLBACK_CATEGORY_THUMB) {
+                          img.src = FALLBACK_CATEGORY_THUMB;
+                        }
+                      }}
+                      className="block w-full h-full rounded-full object-cover object-top bg-white brightness-[1.03] contrast-[1.03]"
+                    />
+                  </motion.div>
+                  <span
+                    className={`text-[9.5px] sm:text-[11px] font-bold leading-tight text-center line-clamp-2 ${
+                      active ? 'text-orange-600 font-extrabold' : 'text-navy-900'
+                    }`}
+                  >
+                    {cat}
+                  </span>
+                </motion.button>
+              );
+            })}
+          </div>
         </div>
       </div>
 
-      {/* Control Strip: Title + View Mode (6-Grid / Groups) + Sync */}
+      {/* Compact Mini Suggested Products Strip (triggered by your searches & top picks) */}
+      {!wishlistOnly && suggestedProducts.length > 0 && (
+        <section
+          aria-label="Suggested Products"
+          className="bg-gradient-to-r from-amber-50/90 via-white to-orange-50/90 border border-orange-200 rounded-2xl p-2.5 sm:p-3 space-y-2 shadow-2xs"
+        >
+          <div className="flex items-center justify-between gap-2 px-0.5">
+            <div className="flex items-center gap-1.5 min-w-0">
+              <Sparkles className="w-3.5 h-3.5 text-orange-500 shrink-0 animate-pulse" />
+              <h3 className="text-xs sm:text-sm font-black text-navy-900 truncate">
+                {recentSearches.length > 0
+                  ? `Suggested For Your Search: "${recentSearches[0]}"`
+                  : 'Suggested Quick Picks'}
+              </h3>
+            </div>
+            <span className="text-[9px] sm:text-[10px] font-black text-orange-600 shrink-0">
+              Tap to View / Add →
+            </span>
+          </div>
+
+          <div className="flex items-stretch gap-2 overflow-x-auto no-scrollbar pb-0.5">
+            {suggestedProducts.map((item) => {
+              const pricing = getCustomerProductPricing(item, markupPercent);
+              const isAddedMini = recentlyAddedId === item.id;
+              return (
+                <div
+                  key={`sug-${item.id}`}
+                  onClick={() => openDetailModal(item)}
+                  className="w-28 sm:w-32 shrink-0 bg-white border border-orange-200/80 hover:border-orange-500 rounded-xl p-1.5 flex flex-col justify-between gap-1 shadow-2xs hover:shadow-md transition-all cursor-pointer"
+                >
+                  <div>
+                    <div className="relative h-20 sm:h-24 rounded-lg overflow-hidden bg-white border border-slate-100">
+                      <ProductIllustration
+                        imageUrl={item.image_url}
+                        title={item.title}
+                        className="!p-1 brightness-[1.03]"
+                      />
+                      <span className="absolute top-1 left-1 px-1 py-0.2 rounded bg-rose-500 text-white text-[8px] font-black">
+                        {pricing.appDiscountPercent}% OFF
+                      </span>
+                    </div>
+                    <p className="text-[10px] font-bold text-navy-900 line-clamp-1 mt-1">
+                      {item.title}
+                    </p>
+                    <p className="text-[9px] text-slate-500 line-clamp-1">
+                      {item.category}
+                    </p>
+                  </div>
+
+                  <div className="flex items-center justify-between gap-1 pt-0.5">
+                    <span className="text-[11px] font-black text-navy-900 tabular-nums">
+                      {formatINR(pricing.finalPrice)}
+                    </span>
+                    <button
+                      type="button"
+                      onClick={(e) => handleQuickAdd(e, item)}
+                      aria-label={`Quick add ${item.title}`}
+                      className={`px-1.5 py-0.5 rounded-md text-[9px] font-black cursor-pointer transition-colors ${
+                        isAddedMini
+                          ? 'bg-emerald-600 text-white'
+                          : 'bg-orange-500 hover:bg-orange-600 text-white'
+                      }`}
+                    >
+                      {isAddedMini ? '✓' : '+ Add'}
+                    </button>
+                  </div>
+                </div>
+              );
+            })}
+          </div>
+        </section>
+      )}
+
+      {/* Control Strip: Title + View Mode (4-Big-Showcase / Groups) + Sync */}
       <div className="flex items-center justify-between gap-1.5 px-1 min-w-0">
         <div className="min-w-0 flex items-baseline gap-2">
           <h2 className="text-sm sm:text-lg font-extrabold text-navy-900 truncate">
             {wishlistOnly
               ? 'Wishlist'
+              : recentSearches.length > 0 && selectedCategory === 'All' && !searchQuery
+              ? `Recommended · "${recentSearches[0]}"`
               : selectedCategory === 'All'
               ? 'Trending Storefront'
               : selectedCategory}
@@ -574,10 +942,10 @@ export const Storefront: React.FC<StorefrontProps> = ({
                   ? 'bg-gradient-to-r from-navy-900 to-indigo-700 text-white'
                   : 'text-slate-600'
               }`}
-              title="6 Products Showcase Grid"
+              title="4 Products Big Full-Screen Showcase"
             >
               <LayoutGrid className="w-3.5 h-3.5" />
-              <span>6 Showcase</span>
+              <span>4 Big View</span>
             </button>
             <button
               type="button"
@@ -610,7 +978,7 @@ export const Storefront: React.FC<StorefrontProps> = ({
         </div>
       </div>
 
-      {/* Product Grid — 2 cols mobile / 3 cols sm+ = 6 big shining cards visible cleanly at once */}
+      {/* Product Grid — 2x2 Big Clear Bright Showcase (4 products visible cleanly) */}
       {filteredProducts.length === 0 ? (
         <div className="bg-white border border-orange-200 rounded-2xl p-6 sm:p-10 text-center space-y-3 shadow-xs">
           <div className="w-14 h-14 rounded-2xl bg-gradient-to-br from-orange-100 to-rose-100 text-orange-600 flex items-center justify-center mx-auto">
@@ -673,21 +1041,29 @@ export const Storefront: React.FC<StorefrontProps> = ({
               className="space-y-3 bg-gradient-to-br from-white via-orange-50/30 to-sky-50/30 border border-orange-200/70 rounded-2xl p-2.5 sm:p-4"
             >
               <div className="flex items-center justify-between gap-2 px-0.5">
-                <h3 className="text-xs sm:text-base font-extrabold text-navy-900 truncate">
-                  {group.label}
-                </h3>
+                <div className="flex items-center gap-2 min-w-0">
+                  <img
+                    src={getCategoryPhoto(group.categories[0])}
+                    alt={group.label}
+                    loading="eager"
+                    className="w-7 h-7 rounded-full object-cover object-top ring-2 ring-orange-300 shrink-0"
+                  />
+                  <h3 className="text-xs sm:text-base font-extrabold text-navy-900 truncate">
+                    {group.label}
+                  </h3>
+                </div>
                 <span className="text-[10px] sm:text-xs font-bold text-white bg-gradient-to-r from-orange-500 to-rose-500 px-2.5 py-0.5 rounded-lg shrink-0">
                   {group.items.length} items
                 </span>
               </div>
-              <div className="grid grid-cols-2 sm:grid-cols-3 gap-2.5 sm:gap-4">
+              <div className="grid grid-cols-2 gap-2.5 sm:gap-5">
                 {group.items.map(renderColorfulProductCard)}
               </div>
             </section>
           ))}
         </div>
       ) : (
-        <div className="grid grid-cols-2 sm:grid-cols-3 gap-2.5 sm:gap-5">
+        <div className="grid grid-cols-2 gap-2.5 sm:gap-5">
           {filteredProducts.map(renderColorfulProductCard)}
         </div>
       )}

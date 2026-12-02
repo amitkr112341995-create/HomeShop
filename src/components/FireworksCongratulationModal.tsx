@@ -11,7 +11,8 @@ import {
   X,
 } from 'lucide-react';
 import { Order } from '../types';
-import { formatINR } from '../utils/pricing';
+import { calculateThanksCardsEarned, formatINR } from '../utils/pricing';
+import { ThanksCardStackIcon } from './ThanksCardVisual';
 
 interface FireworksCongratulationModalProps {
   order: Order | null;
@@ -236,6 +237,7 @@ export const FireworksCongratulationModal: React.FC<
 
   const firstItem = order.items[0];
   const addr = order.delivery_address;
+  const earnedCards = calculateThanksCardsEarned(order.final_paid_amount);
 
   return (
     <div
@@ -369,6 +371,18 @@ export const FireworksCongratulationModal: React.FC<
                 {addr.state} - {addr.pincode}
               </span>
             </div>
+
+            {earnedCards > 0 && (
+              <div className="pt-2 border-t border-emerald-200/70 flex items-center justify-between gap-2 bg-gradient-to-r from-emerald-100/80 to-amber-100/80 rounded-xl px-2.5 py-1.5">
+                <span className="flex items-center gap-1.5 font-extrabold text-emerald-900">
+                  <ThanksCardStackIcon className="w-6 h-5 shrink-0" />
+                  Thanks Cards Earned
+                </span>
+                <span className="font-black text-emerald-700">
+                  +{earnedCards} Cards (₹{(earnedCards / 10).toFixed(0)})
+                </span>
+              </div>
+            )}
           </div>
 
           <div className="grid grid-cols-2 gap-3">

@@ -106,6 +106,10 @@ function normalizeCategory(raw: string): Exclude<ProductCategory, 'All'> {
     return 'Night Wear';
   if (clean.includes('winter') || clean.includes('hoodie') || clean.includes('jacket'))
     return 'Winter';
+  if (clean.includes('groc') || clean.includes('rice') || clean.includes('atta') || clean.includes('food'))
+    return 'Grocery';
+  if (clean.includes('mobile') || clean.includes('laptop') || clean.includes('phone') || clean.includes('tablet'))
+    return 'Mobile & Laptops';
   if (clean.includes('artific') || clean.includes('jewel') || clean.includes('kundan'))
     return 'Artificial';
   if (clean.includes('shirt')) return 'Shirt';
@@ -313,22 +317,40 @@ export const AdminPanel: React.FC<AdminPanelProps> = ({
     }
   };
 
+  const resetQuickAddForm = () => {
+    setTitle('');
+    setCategory('Daily Essentials');
+    setProductLink('');
+    setSupplierPrice('');
+    setDescription('');
+    setSizesInput('Standard');
+    setColorsInput('Royal Navy, Sunset Orange, Black');
+    setImageUrl('svg:organizer');
+    setGalleryImages(ensureFourProductImages('svg:organizer'));
+    setUsedAiImages(false);
+    setQuickAddError('');
+  };
+
   const handleSmartAutoFillResult = (parsed: ParsedShareResult) => {
-    if (parsed.title) setTitle(parsed.title);
-    setCategory(parsed.category);
-    if (parsed.product_link) setProductLink(parsed.product_link);
-    if (parsed.supplier_base_price) {
-      setSupplierPrice(String(parsed.supplier_base_price));
-    }
-    if (parsed.sizes && parsed.sizes.length > 0) {
-      setSizesInput(parsed.sizes.join(', '));
-    }
-    if (parsed.colors && parsed.colors.length > 0) {
-      setColorsInput(parsed.colors.join(', '));
-    }
-    if (parsed.prose) {
-      setDescription(parsed.prose);
-    }
+    setTitle(parsed.title || '');
+    setCategory(parsed.category || 'Daily Essentials');
+    setProductLink(parsed.product_link || '');
+    setSupplierPrice(
+      parsed.supplier_base_price && parsed.supplier_base_price > 0
+        ? String(parsed.supplier_base_price)
+        : ''
+    );
+    setSizesInput(
+      parsed.sizes && parsed.sizes.length > 0
+        ? parsed.sizes.join(', ')
+        : 'Standard'
+    );
+    setColorsInput(
+      parsed.colors && parsed.colors.length > 0
+        ? parsed.colors.join(', ')
+        : 'Royal Navy, Sunset Orange'
+    );
+    setDescription(parsed.prose || '');
     const imgs = ensureFourProductImages(
       parsed.images?.[0] || parsed.suggested_image_url,
       parsed.images,
@@ -342,11 +364,12 @@ export const AdminPanel: React.FC<AdminPanelProps> = ({
   const handlePasteSourceLink = async () => {
     try {
       const text = await navigator.clipboard.readText();
-      if (text) {
+      if (text && text.trim()) {
         setProductLink(text.trim());
       }
     } catch {
-      setProductLink('https://supplier.indiamart.com/item/sample-product');
+      setProductLink('');
+      setQuickAddError('Clipboard read permission unavailable — please paste URL manually.');
     }
   };
 
@@ -807,7 +830,10 @@ export const AdminPanel: React.FC<AdminPanelProps> = ({
               </p>
             </div>
 
-            <SmartPasteBox onAutoFill={handleSmartAutoFillResult} />
+            <SmartPasteBox
+              onAutoFill={handleSmartAutoFillResult}
+              onResetForm={resetQuickAddForm}
+            />
 
             <div className="space-y-2">
               <label className="block text-xs font-semibold text-slate-700">

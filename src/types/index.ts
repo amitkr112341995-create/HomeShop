@@ -3,15 +3,17 @@ export type ProductCategory =
   | 'Kids'
   | 'Men'
   | 'Women'
+  | 'Winter'
+  | 'Grocery'
+  | 'Electronics'
+  | 'Mobile & Laptops'
+  | 'Fashion'
+  | 'Artificial'
   | 'Jeans'
   | 'Shirt'
   | 'Night Wear'
-  | 'Winter'
   | 'Kurti'
-  | 'Artificial'
-  | 'Electronics'
   | 'Home & Kitchen'
-  | 'Fashion'
   | 'Daily Essentials'
   | 'Beauty';
 
@@ -19,15 +21,17 @@ export const PRODUCT_CATEGORIES: Exclude<ProductCategory, 'All'>[] = [
   'Kids',
   'Men',
   'Women',
+  'Winter',
+  'Grocery',
+  'Electronics',
+  'Mobile & Laptops',
+  'Fashion',
+  'Artificial',
   'Jeans',
   'Shirt',
   'Night Wear',
-  'Winter',
   'Kurti',
-  'Artificial',
-  'Electronics',
   'Home & Kitchen',
-  'Fashion',
   'Daily Essentials',
   'Beauty',
 ];
@@ -46,28 +50,28 @@ export interface CategoryGroupDef {
 export const CATEGORY_GROUPS: CategoryGroupDef[] = [
   {
     id: 'apparel-family',
-    label: 'Kids, Men & Women Wear',
-    categories: ['Kids', 'Men', 'Women', 'Fashion'],
+    label: 'Kids, Men, Women & Winter',
+    categories: ['Kids', 'Men', 'Women', 'Winter', 'Fashion'],
+  },
+  {
+    id: 'grocery-essentials',
+    label: 'Grocery, Home, Kitchen & Daily Essentials',
+    categories: ['Grocery', 'Home & Kitchen', 'Daily Essentials'],
+  },
+  {
+    id: 'tech-mobiles',
+    label: 'Electric, Mobile & Laptops',
+    categories: ['Electronics', 'Mobile & Laptops'],
   },
   {
     id: 'tops-denim',
-    label: 'Jeans, Shirts & Kurtis',
-    categories: ['Jeans', 'Shirt', 'Kurti'],
-  },
-  {
-    id: 'seasonal-sleep',
-    label: 'Night Wear & Winter',
-    categories: ['Night Wear', 'Winter'],
+    label: 'Jeans, Shirts, Kurtis & Night Wear',
+    categories: ['Jeans', 'Shirt', 'Kurti', 'Night Wear'],
   },
   {
     id: 'jewellery-beauty',
     label: 'Artificial Jewellery & Beauty',
     categories: ['Artificial', 'Beauty'],
-  },
-  {
-    id: 'home-tech',
-    label: 'Home, Kitchen, Electronics & Daily',
-    categories: ['Home & Kitchen', 'Electronics', 'Daily Essentials'],
   },
 ];
 
@@ -188,14 +192,26 @@ export interface UpiInfo {
   linkedAt: string;
 }
 
+export interface ThanksCardCashout {
+  id: string;
+  cards: number;
+  amountInr: number;
+  payoutTarget: string;
+  createdAt: string;
+  status: 'Credited';
+}
+
 export interface UserProfile {
   fullName: string;
   mobile: string;
   email: string;
+  location?: string;
   avatarUrl: string;
   addresses: DeliveryAddress[];
   bankAccount: BankAccountInfo | null;
   upi: UpiInfo | null;
+  redeemedThanksCards?: number;
+  thanksCardCashouts?: ThanksCardCashout[];
 }
 
 export interface AdminSettings {

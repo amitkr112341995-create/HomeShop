@@ -14,8 +14,10 @@ import {
   Order,
   ProductCategory,
 } from '../types';
-import { formatINR } from '../utils/pricing';
+import { calculateThanksCardsEarned, formatINR } from '../utils/pricing';
+import { getCategoryPhoto } from '../utils/categoryPhotos';
 import { ProductIllustration } from './ProductIllustration';
+import { ThanksCardStackIcon } from './ThanksCardVisual';
 
 interface OrdersViewProps {
   orders: Order[];
@@ -262,6 +264,17 @@ export const OrdersView: React.FC<OrdersViewProps> = ({
                 )}
               </span>
             </div>
+            {calculateThanksCardsEarned(order.final_paid_amount) > 0 && (
+              <div className="pt-1.5 border-t border-slate-200 flex items-center justify-between text-[11px] font-extrabold text-emerald-800">
+                <span className="flex items-center gap-1">
+                  <ThanksCardStackIcon className="w-5 h-4 shrink-0" />
+                  Thanks Cards
+                </span>
+                <span>
+                  +{calculateThanksCardsEarned(order.final_paid_amount)} Cards
+                </span>
+              </div>
+            )}
           </div>
         </div>
       </article>
@@ -320,8 +333,8 @@ export const OrdersView: React.FC<OrdersViewProps> = ({
           </div>
         </div>
 
-        {/* Category Filter Tabs (wrapped cleanly, zero horizontal slide) */}
-        <div className="flex flex-wrap gap-1 sm:gap-1.5">
+        {/* Category Filter Tabs with Ultra-Realistic Category Photo Icons */}
+        <div className="flex flex-wrap gap-1.5">
           {ALL_CATEGORY_TABS.map((cat) => {
             const count = categoryCounts[cat] || 0;
             const active = selectedCategory === cat;
@@ -330,16 +343,24 @@ export const OrdersView: React.FC<OrdersViewProps> = ({
                 key={cat}
                 type="button"
                 onClick={() => setSelectedCategory(cat)}
-                className={`px-2 py-1 rounded-lg text-[10px] sm:text-xs font-semibold whitespace-nowrap transition-colors cursor-pointer ${
+                className={`pl-1 pr-2.5 py-1 rounded-full text-[10px] sm:text-xs font-semibold whitespace-nowrap transition-colors flex items-center gap-1.5 cursor-pointer ${
                   active
                     ? 'bg-navy-900 text-white'
                     : count > 0
                     ? 'bg-orange-50 text-orange-800 border border-orange-200 hover:bg-orange-100'
-                    : 'bg-slate-100 text-slate-500 hover:bg-slate-200'
+                    : 'bg-slate-100 text-slate-600 hover:bg-slate-200'
                 }`}
               >
-                {cat}
-                {count > 0 ? ` (${count})` : ''}
+                <img
+                  src={getCategoryPhoto(cat)}
+                  alt={cat}
+                  loading="eager"
+                  className="w-5 h-5 rounded-full object-cover object-top border border-white/80 shrink-0"
+                />
+                <span>
+                  {cat}
+                  {count > 0 ? ` (${count})` : ''}
+                </span>
               </button>
             );
           })}

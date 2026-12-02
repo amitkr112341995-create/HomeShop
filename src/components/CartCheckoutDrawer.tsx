@@ -156,7 +156,7 @@ export const CartCheckoutDrawer: React.FC<CartCheckoutDrawerProps> = ({
   const [formError, setFormError] = useState('');
   const [processingPayment, setProcessingPayment] = useState(false);
 
-  // Sync Buy Now trigger -> open options step directly (Colour -> Size -> Return Policy)
+  // Buy Now jumps directly to Delivery Address & Checkout (do NOT ask Size/Colour)
   useEffect(() => {
     if (!isOpen) return;
     if (buyNowRequest) {
@@ -168,10 +168,10 @@ export const CartCheckoutDrawer: React.FC<CartCheckoutDrawerProps> = ({
           DEFAULT_COLOR_OPTIONS[0]
       );
       setSelectedSize(
-        buyNowRequest.selectedSize || prod?.sizes?.[0] || 'M'
+        buyNowRequest.selectedSize || prod?.sizes?.[0] || 'Standard'
       );
       setReturnPolicy('ALL_ISSUE_EASY');
-      setStep('options');
+      setStep('checkout');
       setFormError('');
     } else {
       setStep('cart');
@@ -207,6 +207,37 @@ export const CartCheckoutDrawer: React.FC<CartCheckoutDrawerProps> = ({
     () => calculateCartSummary(cart, products, markupPercent, returnPolicy),
     [cart, products, markupPercent, returnPolicy]
   );
+
+  const previewAddress = useMemo(() => {
+    if (!useNewAddressForm && selectedAddressId) {
+      const existing = profile.addresses.find((a) => a.id === selectedAddressId);
+      if (existing) return existing;
+    }
+    return {
+      fullName: fullName.trim(),
+      mobile: mobile.trim(),
+      street: street.trim(),
+      landmark: landmark.trim(),
+      block: block.trim(),
+      district: district.trim(),
+      city: city.trim(),
+      state: stateName.trim(),
+      pincode: pincode.trim(),
+    };
+  }, [
+    useNewAddressForm,
+    selectedAddressId,
+    profile.addresses,
+    fullName,
+    mobile,
+    street,
+    landmark,
+    block,
+    district,
+    city,
+    stateName,
+    pincode,
+  ]);
 
   if (!isOpen) return null;
 
@@ -388,7 +419,11 @@ export const CartCheckoutDrawer: React.FC<CartCheckoutDrawerProps> = ({
     if (step === 'razorpay') {
       setStep('checkout');
     } else if (step === 'checkout') {
-      setStep(activeBuyNowProduct ? 'options' : 'cart');
+      if (buyNowRequest) {
+        onClose();
+      } else {
+        setStep('cart');
+      }
     }
   };
 
@@ -766,9 +801,9 @@ export const CartCheckoutDrawer: React.FC<CartCheckoutDrawerProps> = ({
                                     setSelectedSize(
                                       entry?.selectedSize ||
                                         line.product.sizes?.[0] ||
-                                        'M'
+                                        'Standard'
                                     );
-                                    setStep('options');
+                                    setStep('checkout');
                                   }}
                                   className="px-2.5 h-8 rounded-lg bg-gradient-to-r from-orange-500 to-rose-500 hover:brightness-110 text-white text-[11px] font-extrabold cursor-pointer shadow-2xs"
                                 >
@@ -993,13 +1028,13 @@ export const CartCheckoutDrawer: React.FC<CartCheckoutDrawerProps> = ({
 
                   <div>
                     <label className="block text-xs font-bold text-slate-700 mb-1">
-                      House No. / Village / Mohalla &amp; Street *
+                      Village / House No. / Mohalla &amp; Street *
                     </label>
                     <input
                       type="text"
                       value={street}
                       onChange={(e) => setStreet(e.target.value)}
-                      placeholder="e.g. House 14, Ward 5, Main Road"
+                      placeholder="e.g. Village Rampur, House 14, Ward 5"
                       className="w-full h-10 px-3 rounded-xl border border-slate-200 bg-white text-sm focus:border-orange-500 focus:outline-none"
                     />
                   </div>
@@ -1007,13 +1042,13 @@ export const CartCheckoutDrawer: React.FC<CartCheckoutDrawerProps> = ({
                   <div className="grid grid-cols-1 sm:grid-cols-2 gap-3">
                     <div>
                       <label className="block text-xs font-bold text-slate-700 mb-1">
-                        Landmark / Near *
+                        Landmark &amp; Near By *
                       </label>
                       <input
                         type="text"
                         value={landmark}
                         onChange={(e) => setLandmark(e.target.value)}
-                        placeholder="e.g. Near Shiv Mandir / School"
+                        placeholder="e.g. Near Shiv Mandir / Middle School"
                         className="w-full h-10 px-3 rounded-xl border border-slate-200 bg-white text-sm focus:border-orange-500 focus:outline-none"
                       />
                     </div>
@@ -1081,12 +1116,44 @@ export const CartCheckoutDrawer: React.FC<CartCheckoutDrawerProps> = ({
                         value={pincode}
                         onChange={(e) => setPincode(e.target.value.replace(/\D/g, ''))}
                         placeholder="6-digit PIN"
-                        className="w-full h-10 px-3 rounded-xl border border-slate-200 bg-white text-sm tabular-nums focus:border-orange-500 focus:outline-none"
+                        className="w-full h-10 px-3 rounded-xl border border-orange-300 bg-white text-sm font-bold tabular-nums focus:border-orange-500 focus:outline-none"
                       />
                     </div>
                   </div>
                 </div>
               )}
+
+              {/* Return Policy Selection (-3% on Wrong/Defected) */}
+              <div className="rounded-2xl border border-emerald-200 bg-emerald-50/40 p-3 space-y-2">
+                <p className="text-xs font-extrabold text-navy-900 flex items-center gap-1.5">
+                  <ShieldCheck className="w-4 h-4 text-emerald-600" />
+                  <span>Return Policy (Extra 3% Discount Option)</span>
+                </p>
+                <div className="grid grid-cols-2 gap-2">
+                  <button
+                    type="button"
+                    onClick={() => setReturnPolicy('ALL_ISSUE_EASY')}
+                    className={`p-2 rounded-xl border text-left text-[11px] font-bold cursor-pointer ${
+                      returnPolicy === 'ALL_ISSUE_EASY'
+                        ? 'bg-navy-900 text-white border-navy-900'
+                        : 'bg-white text-slate-700 border-slate-200'
+                    }`}
+                  >
+                    7 Days Easy Return
+                  </button>
+                  <button
+                    type="button"
+                    onClick={() => setReturnPolicy('WRONG_DEFECTED_ONLY')}
+                    className={`p-2 rounded-xl border text-left text-[11px] font-bold cursor-pointer ${
+                      returnPolicy === 'WRONG_DEFECTED_ONLY'
+                        ? 'bg-emerald-600 text-white border-emerald-600'
+                        : 'bg-white text-emerald-800 border-emerald-300'
+                    }`}
+                  >
+                    Wrong/Defected Only (-3% OFF)
+                  </button>
+                </div>
+              </div>
 
               {/* Payment Method */}
               <div className="space-y-2.5">
@@ -1149,6 +1216,38 @@ export const CartCheckoutDrawer: React.FC<CartCheckoutDrawerProps> = ({
                 </label>
               </div>
 
+              {/* Delivery Address + PIN Verification Preview right before Confirm Order */}
+              <div className="rounded-2xl border-2 border-indigo-200 bg-indigo-50/50 p-3.5 space-y-1.5">
+                <div className="flex items-center justify-between gap-2">
+                  <span className="text-xs font-extrabold text-navy-900 flex items-center gap-1.5">
+                    <MapPin className="w-4 h-4 text-orange-500" />
+                    <span>Verify Delivery Address &amp; PIN Code</span>
+                  </span>
+                  <button
+                    type="button"
+                    onClick={() => setUseNewAddressForm(true)}
+                    className="text-[11px] font-bold text-orange-600 hover:underline cursor-pointer"
+                  >
+                    + Add New Address
+                  </button>
+                </div>
+                <p className="text-xs text-slate-700 leading-relaxed">
+                  <strong>{previewAddress.fullName || 'Name'}</strong> ({previewAddress.mobile || 'Mobile'}) —{' '}
+                  {previewAddress.street || 'Village / Street'}
+                  {previewAddress.landmark ? `, Near ${previewAddress.landmark}` : ''}
+                  {previewAddress.block ? `, Block ${previewAddress.block}` : ''}
+                  {previewAddress.district ? `, Dist. ${previewAddress.district}` : ''}
+                  {previewAddress.city ? `, ${previewAddress.city}` : ''}
+                  {previewAddress.state ? `, ${previewAddress.state}` : ''}
+                </p>
+                <div className="inline-flex items-center gap-1.5 px-2.5 py-0.5 rounded-lg bg-amber-100 border border-amber-300 text-xs font-black text-navy-900 tabular-nums">
+                  <span>PIN Code:</span>
+                  <span className="text-orange-700">
+                    {previewAddress.pincode || 'Not entered'}
+                  </span>
+                </div>
+              </div>
+
               {formError && (
                 <p className="text-xs font-semibold text-rose-600 bg-rose-50 border border-rose-200 rounded-xl px-3.5 py-2.5">
                   {formError}
@@ -1157,12 +1256,12 @@ export const CartCheckoutDrawer: React.FC<CartCheckoutDrawerProps> = ({
             </form>
           )}
 
-          {/* STEP: RAZORPAY / UPI */}
+          {/* STEP: RAZORPAY / UPI — Shows Full Delivery Address & PIN Code + Add New Address */}
           {step === 'razorpay' && (
-            <div className="space-y-5">
+            <div className="space-y-4">
               <div className="rounded-2xl bg-navy-900 text-white p-5 space-y-2">
                 <div className="flex items-center justify-between text-xs text-orange-200">
-                  <span className="font-semibold">Instant UPI Checkout</span>
+                  <span className="font-semibold">Final Payment · Instant UPI Checkout</span>
                   <ShieldCheck className="w-4 h-4" />
                 </div>
                 <p className="text-2xl font-extrabold tabular-nums">
@@ -1171,6 +1270,40 @@ export const CartCheckoutDrawer: React.FC<CartCheckoutDrawerProps> = ({
                 <p className="text-xs text-white/75">
                   Paying to HomeShop Merchant · {summary.totalItems} item(s)
                 </p>
+              </div>
+
+              {/* Filled Delivery Address + PIN Verification Box on Final Payment Screen */}
+              <div className="rounded-2xl border-2 border-orange-300 bg-amber-50/60 p-4 space-y-2">
+                <div className="flex items-center justify-between gap-2 flex-wrap">
+                  <span className="text-xs font-extrabold text-navy-900 flex items-center gap-1.5">
+                    <MapPin className="w-4 h-4 text-orange-600" />
+                    <span>Check Address &amp; PIN Before Payment:</span>
+                  </span>
+                  <button
+                    type="button"
+                    onClick={() => {
+                      setUseNewAddressForm(true);
+                      setStep('checkout');
+                    }}
+                    className="px-2.5 py-1 rounded-lg bg-white border border-orange-300 text-[11px] font-bold text-orange-600 hover:bg-orange-50 cursor-pointer"
+                  >
+                    + Add New / Change Address
+                  </button>
+                </div>
+                <p className="text-xs text-slate-800 font-medium leading-relaxed">
+                  <strong>{previewAddress.fullName}</strong> · {previewAddress.mobile}
+                  <br />
+                  {previewAddress.street}
+                  {previewAddress.landmark ? `, Near ${previewAddress.landmark}` : ''}
+                  {previewAddress.block ? `, Block ${previewAddress.block}` : ''}
+                  {previewAddress.district ? `, Dist. ${previewAddress.district}` : ''}
+                  <br />
+                  {previewAddress.city}, {previewAddress.state}
+                </p>
+                <div className="inline-flex items-center gap-1.5 px-3 py-1 rounded-xl bg-navy-900 text-white text-xs font-black tracking-wide tabular-nums">
+                  <span>Delivery PIN Code:</span>
+                  <span className="text-amber-300">{previewAddress.pincode}</span>
+                </div>
               </div>
 
               <div className="p-4 rounded-2xl border border-slate-200 space-y-3">
