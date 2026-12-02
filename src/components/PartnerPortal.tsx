@@ -28,6 +28,7 @@ import {
   maskUpiId,
 } from '../utils/pricing';
 import { ParsedShareResult } from '../utils/smartLinkParser';
+import { ensureFourProductImages } from '../utils/storage';
 import { ProductIllustration, SVG_PRESET_KEYS } from './ProductIllustration';
 import { SmartPasteBox } from './SmartPasteBox';
 
@@ -76,6 +77,11 @@ export const PartnerPortal: React.FC<PartnerPortalProps> = ({
   const [category, setCategory] =
     useState<Exclude<ProductCategory, 'All'>>('Electronics');
   const [imageUrl, setImageUrl] = useState('svg:earbuds');
+  const [galleryImages, setGalleryImages] = useState<string[]>(() =>
+    ensureFourProductImages('svg:earbuds')
+  );
+  const [sizesInput, setSizesInput] = useState('Standard');
+  const [colorsInput, setColorsInput] = useState('Midnight Navy, Fiery Orange');
   const [basePrice, setBasePrice] = useState('550');
   const [sourceLink, setSourceLink] = useState('');
   const [stockQty, setStockQty] = useState('35');
@@ -141,9 +147,22 @@ export const PartnerPortal: React.FC<PartnerPortalProps> = ({
     if (parsed.supplier_base_price) {
       setBasePrice(String(parsed.supplier_base_price));
     }
-    if (!imageUrl.trim() || imageUrl.startsWith('svg:')) {
-      setImageUrl(parsed.suggested_image_url);
+    if (parsed.sizes && parsed.sizes.length > 0) {
+      setSizesInput(parsed.sizes.join(', '));
     }
+    if (parsed.colors && parsed.colors.length > 0) {
+      setColorsInput(parsed.colors.join(', '));
+    }
+    if (parsed.prose) {
+      setDescription(parsed.prose);
+    }
+    const imgs = ensureFourProductImages(
+      parsed.images?.[0] || parsed.suggested_image_url,
+      parsed.images,
+      parsed.suggested_image_url
+    );
+    setImageUrl(imgs[0]);
+    setGalleryImages(imgs);
   };
 
   const handleGalleryUpload = (e: React.ChangeEvent<HTMLInputElement>) => {
@@ -153,6 +172,7 @@ export const PartnerPortal: React.FC<PartnerPortalProps> = ({
     reader.onload = () => {
       if (typeof reader.result === 'string') {
         setImageUrl(reader.result);
+        setGalleryImages(ensureFourProductImages(reader.result));
       }
     };
     reader.readAsDataURL(file);
@@ -181,11 +201,31 @@ export const PartnerPortal: React.FC<PartnerPortalProps> = ({
       return;
     }
 
+    const finalImgs = ensureFourProductImages(
+      imageUrl.trim() || 'svg:organizer',
+      galleryImages
+    );
+    const parsedSizes = sizesInput
+      .split(',')
+      .map((s) => s.trim())
+      .filter(Boolean);
+    const parsedColors = colorsInput
+      .split(',')
+      .map((c) => c.trim())
+      .filter(Boolean);
+    const finalProse =
+      description.trim() ||
+      `${title.trim()} — Listed by ${activePartner.businessName} (${activePartner.id}).`;
+
     const newProduct: Product = {
       id: `prod-partner-${Date.now()}`,
       title: title.trim(),
       category,
-      image_url: imageUrl.trim() || 'svg:organizer',
+      image_url: finalImgs[0],
+      images: finalImgs,
+      sizes: parsedSizes.length > 0 ? parsedSizes : ['Standard'],
+      colors: parsedColors.length > 0 ? parsedColors : ['Royal Navy', 'Orange'],
+      prose: finalProse,
       supplier_base_price: numericPrice,
       product_link:
         sourceLink.trim() ||
@@ -193,9 +233,7 @@ export const PartnerPortal: React.FC<PartnerPortalProps> = ({
       stock_quantity: Math.max(1, Number(stockQty) || 25),
       rating: 4.8,
       reviews_count: 1,
-      description:
-        description.trim() ||
-        `${title.trim()} — Listed by ${activePartner.businessName} (${activePartner.id}).`,
+      description: finalProse,
       created_at: new Date().toISOString(),
       seller_id: activePartner.id,
       seller_role: activePartner.role,
@@ -625,17 +663,45 @@ export const PartnerPortal: React.FC<PartnerPortalProps> = ({
                 className="w-full h-11 px-3.5 rounded-xl border border-slate-200 text-sm focus:border-orange-500 focus:outline-none"
               />
             </div>
+            <div>
+              <label className="block text-xs font-semibold text-slate-700 mb-1">
+                Sizes (comma separated)
+              </label>
+              <input
+                type="text"
+                value={sizesInput}
+                onChange={(e) => setSizesInput(e.target.value)}
+                placeholder="S, M, L, XL"
+                className="w-full h-11 px-3.5 rounded-xl border border-slate-200 text-sm focus:border-orange-500 focus:outline-none"
+              />
+            </div>
+
+            <div>
+              <label className="block text-xs font-semibold text-slate-700 mb-1">
+                Colours (comma separated)
+              </label>
+              <input
+                type="text"
+                value={colorsInput}
+                onChange={(e) => setColorsInput(e.target.value)}
+                placeholder="Royal Navy, Sunset Orange"
+                className="w-full h-11 px-3.5 rounded-xl border border-slate-200 text-sm focus:border-orange-500 focus:outline-none"
+              />
+            </div>
           </div>
 
           <div className="space-y-2">
             <label className="block text-xs font-semibold text-slate-700">
-              Product Image (URL, Gallery Upload, or Built-in SVG)
+              Product Images (Min 4 Photos — URL, Gallery Upload, or SVG)
             </label>
             <div className="flex flex-col sm:flex-row gap-2">
               <input
                 type="text"
                 value={imageUrl}
-                onChange={(e) => setImageUrl(e.target.value)}
+                onChange={(e) => {
+                  setImageUrl(e.target.value);
+                  setGalleryImages(ensureFourProductImages(e.target.value));
+                }}
                 className="flex-1 h-11 px-3.5 rounded-xl border border-slate-200 text-sm focus:border-orange-500 focus:outline-none"
               />
               <label className="h-11 px-4 rounded-xl bg-navy-900 text-white text-xs font-semibold flex items-center justify-center gap-2 cursor-pointer">
@@ -649,12 +715,29 @@ export const PartnerPortal: React.FC<PartnerPortalProps> = ({
                 />
               </label>
             </div>
+            <div className="grid grid-cols-4 gap-2 pt-1">
+              {galleryImages.slice(0, 4).map((gImg, idx) => (
+                <div
+                  key={idx}
+                  className="aspect-square rounded-xl overflow-hidden border border-orange-200 bg-white"
+                >
+                  <ProductIllustration
+                    imageUrl={gImg}
+                    title={`Partner preview ${idx + 1}`}
+                    className="!p-1"
+                  />
+                </div>
+              ))}
+            </div>
             <div className="flex items-center gap-1.5 overflow-x-auto no-scrollbar">
               {SVG_PRESET_KEYS.slice(0, 8).map((preset) => (
                 <button
                   key={preset.key}
                   type="button"
-                  onClick={() => setImageUrl(preset.key)}
+                  onClick={() => {
+                    setImageUrl(preset.key);
+                    setGalleryImages(ensureFourProductImages(preset.key));
+                  }}
                   className={`px-2.5 py-1 rounded-lg text-[11px] font-medium whitespace-nowrap shrink-0 cursor-pointer ${
                     imageUrl === preset.key
                       ? 'bg-orange-500 text-white'

@@ -41,7 +41,7 @@ import {
   maskUpiId,
 } from '../utils/pricing';
 import { ParsedShareResult } from '../utils/smartLinkParser';
-import { storage } from '../utils/storage';
+import { ensureFourProductImages, storage } from '../utils/storage';
 import { ProductIllustration, SVG_PRESET_KEYS } from './ProductIllustration';
 import { SmartPasteBox } from './SmartPasteBox';
 
@@ -144,10 +144,19 @@ export const AdminPanel: React.FC<AdminPanelProps> = ({
   const [category, setCategory] =
     useState<Exclude<ProductCategory, 'All'>>('Home & Kitchen');
   const [imageUrl, setImageUrl] = useState('svg:kettle');
+  const [galleryImages, setGalleryImages] = useState<string[]>(() =>
+    ensureFourProductImages('svg:kettle')
+  );
+  const [sizesInput, setSizesInput] = useState('Standard, Medium, Large');
+  const [colorsInput, setColorsInput] = useState(
+    'Royal Navy, Sunset Orange, Emerald, Black'
+  );
   const [supplierPrice, setSupplierPrice] = useState('750');
   const [productLink, setProductLink] = useState('');
   const [stockQty, setStockQty] = useState('40');
   const [description, setDescription] = useState('');
+  const [isGeneratingAiImgs, setIsGeneratingAiImgs] = useState(false);
+  const [usedAiImages, setUsedAiImages] = useState(false);
   const [quickAddError, setQuickAddError] = useState('');
   const [quickAddSuccess, setQuickAddSuccess] = useState('');
 
@@ -232,15 +241,76 @@ export const AdminPanel: React.FC<AdminPanelProps> = ({
   };
 
   const handleGalleryUpload = (e: React.ChangeEvent<HTMLInputElement>) => {
-    const file = e.target.files?.[0];
-    if (!file) return;
-    const reader = new FileReader();
-    reader.onload = () => {
-      if (typeof reader.result === 'string') {
-        setImageUrl(reader.result);
+    const files = Array.from(e.target.files || []).slice(0, 4);
+    if (files.length === 0) return;
+    Promise.all(
+      files.map(
+        (file) =>
+          new Promise<string>((resolve) => {
+            const reader = new FileReader();
+            reader.onload = () =>
+              resolve(typeof reader.result === 'string' ? reader.result : '');
+            reader.readAsDataURL(file);
+          })
+      )
+    ).then((urls) => {
+      const valid = urls.filter(Boolean);
+      if (valid.length > 0) {
+        setImageUrl(valid[0]);
+        setGalleryImages(
+          ensureFourProductImages(valid[0], valid, imageUrl.startsWith('svg:') ? imageUrl : 'svg:organizer')
+        );
       }
-    };
-    reader.readAsDataURL(file);
+    });
+  };
+
+  const handleGenerateAiSimilarImages = async () => {
+    setIsGeneratingAiImgs(true);
+    setQuickAddError('');
+    try {
+      const resp = await fetch('/api/generate-product-images', {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({
+          title: title.trim() || `${category} Product`,
+          category,
+          colors: colorsInput
+            .split(',')
+            .map((c) => c.trim())
+            .filter(Boolean),
+          count: 4,
+        }),
+      });
+      const data = (await resp.json()) as {
+        images?: string[];
+      };
+      if (data.images && data.images.length > 0) {
+        const four = ensureFourProductImages(
+          data.images[0],
+          data.images,
+          imageUrl.startsWith('svg:') ? imageUrl : 'svg:organizer'
+        );
+        setImageUrl(four[0]);
+        setGalleryImages(four);
+        setUsedAiImages(true);
+        setQuickAddSuccess(
+          `Generated ${data.images.length} similar shining studio product images!`
+        );
+      } else {
+        const four = ensureFourProductImages(
+          imageUrl,
+          galleryImages,
+          imageUrl.startsWith('svg:') ? imageUrl : 'svg:organizer'
+        );
+        setGalleryImages(four);
+        setQuickAddSuccess('4 multi-angle shining views prepared.');
+      }
+    } catch {
+      const four = ensureFourProductImages(imageUrl, galleryImages);
+      setGalleryImages(four);
+    } finally {
+      setIsGeneratingAiImgs(false);
+    }
   };
 
   const handleSmartAutoFillResult = (parsed: ParsedShareResult) => {
@@ -250,9 +320,23 @@ export const AdminPanel: React.FC<AdminPanelProps> = ({
     if (parsed.supplier_base_price) {
       setSupplierPrice(String(parsed.supplier_base_price));
     }
-    if (!imageUrl.trim() || imageUrl.startsWith('svg:')) {
-      setImageUrl(parsed.suggested_image_url);
+    if (parsed.sizes && parsed.sizes.length > 0) {
+      setSizesInput(parsed.sizes.join(', '));
     }
+    if (parsed.colors && parsed.colors.length > 0) {
+      setColorsInput(parsed.colors.join(', '));
+    }
+    if (parsed.prose) {
+      setDescription(parsed.prose);
+    }
+    const imgs = ensureFourProductImages(
+      parsed.images?.[0] || parsed.suggested_image_url,
+      parsed.images,
+      parsed.suggested_image_url
+    );
+    setImageUrl(imgs[0]);
+    setGalleryImages(imgs);
+    setUsedAiImages((parsed.aiGeneratedCount || 0) > 0);
   };
 
   const handlePasteSourceLink = async () => {
@@ -284,27 +368,50 @@ export const AdminPanel: React.FC<AdminPanelProps> = ({
       return;
     }
 
+    const parsedSizes = sizesInput
+      .split(',')
+      .map((s) => s.trim())
+      .filter(Boolean);
+    const parsedColors = colorsInput
+      .split(',')
+      .map((c) => c.trim())
+      .filter(Boolean);
+    const finalGallery = ensureFourProductImages(
+      imageUrl.trim() || 'svg:kettle',
+      galleryImages,
+      imageUrl.startsWith('svg:') ? imageUrl : 'svg:kettle'
+    );
+    const finalProse =
+      description.trim() ||
+      `${title.trim()} — Curated ${category} essential with verified supplier quality and instant app discount.`;
+
     const newProduct: Product = {
       id: `prod-${Date.now()}`,
       title: title.trim(),
       category,
-      image_url: imageUrl.trim() || 'svg:kettle',
+      image_url: finalGallery[0],
+      images: finalGallery,
+      sizes: parsedSizes.length > 0 ? parsedSizes : ['Standard'],
+      colors: parsedColors.length > 0 ? parsedColors : ['Royal Navy', 'Sunset Orange'],
+      prose: finalProse,
       supplier_base_price: Math.round(numericSupplierPrice),
       product_link: productLink.trim(),
       stock_quantity: Math.max(1, Number(stockQty) || 25),
       rating: 4.8,
       reviews_count: 1,
-      description:
-        description.trim() ||
-        `${title.trim()} — Curated ${category} essential with verified supplier quality and instant app discount.`,
+      description: finalProse,
       created_at: new Date().toISOString(),
+      ai_generated_images: usedAiImages,
     };
 
     onAddProduct(newProduct);
     setTitle('');
     setProductLink('');
     setDescription('');
-    setQuickAddSuccess(`"${newProduct.title}" published to Storefront!`);
+    setUsedAiImages(false);
+    setQuickAddSuccess(
+      `"${newProduct.title}" published with ${finalGallery.length} photos, sizes & colours!`
+    );
     window.setTimeout(() => setQuickAddSuccess(''), 3500);
   };
 
@@ -495,8 +602,27 @@ export const AdminPanel: React.FC<AdminPanelProps> = ({
       Order_Date: new Date(o.created_at).toLocaleString('en-IN'),
       Customer_Name: o.customer_name,
       Customer_Mobile: o.customer_mobile,
-      Delivery_Address: `${o.delivery_address.street}, ${o.delivery_address.city}, ${o.delivery_address.state} - ${o.delivery_address.pincode}`,
-      Items: o.items.map((i) => `${i.title} (x${i.quantity})`).join(' | '),
+      Delivery_Address: [
+        o.delivery_address.street,
+        o.delivery_address.landmark ? `Near ${o.delivery_address.landmark}` : '',
+        o.delivery_address.block ? `Block ${o.delivery_address.block}` : '',
+        o.delivery_address.district ? `Dist. ${o.delivery_address.district}` : '',
+        `${o.delivery_address.city}, ${o.delivery_address.state} - ${o.delivery_address.pincode}`,
+      ]
+        .filter(Boolean)
+        .join(', '),
+      Items: o.items
+        .map(
+          (i) =>
+            `${i.title} (x${i.quantity}${i.selectedSize ? `, ${i.selectedSize}` : ''}${
+              i.selectedColor ? `, ${i.selectedColor}` : ''
+            })`
+        )
+        .join(' | '),
+      Return_Policy:
+        o.return_policy === 'WRONG_DEFECTED_ONLY'
+          ? 'Only Wrong/Defected (-3%)'
+          : 'All Issue Easy Return',
       Source_Product_Links: o.items.map((i) => i.product_link).join(' | '),
       Supplier_Base_Cost_INR: o.supplier_base_cost_total,
       Customer_Paid_Amount_INR: o.final_paid_amount,
@@ -762,35 +888,96 @@ export const AdminPanel: React.FC<AdminPanelProps> = ({
               </div>
             </div>
 
-            <div className="space-y-2">
-              <label className="block text-xs font-semibold text-slate-700">
-                Product Image (URL, Phone Gallery Upload, or SVG Key)
-              </label>
+            <div className="grid grid-cols-1 sm:grid-cols-2 gap-4">
+              <div>
+                <label className="block text-xs font-semibold text-slate-700 mb-1">
+                  Synced Sizes (comma separated)
+                </label>
+                <input
+                  type="text"
+                  value={sizesInput}
+                  onChange={(e) => setSizesInput(e.target.value)}
+                  placeholder="S, M, L, XL"
+                  className="w-full h-11 px-3.5 rounded-xl border border-slate-200 text-sm focus:border-orange-500 focus:outline-none"
+                />
+              </div>
+              <div>
+                <label className="block text-xs font-semibold text-slate-700 mb-1">
+                  Synced Colours (comma separated)
+                </label>
+                <input
+                  type="text"
+                  value={colorsInput}
+                  onChange={(e) => setColorsInput(e.target.value)}
+                  placeholder="Royal Navy, Sunset Orange, Black"
+                  className="w-full h-11 px-3.5 rounded-xl border border-slate-200 text-sm focus:border-orange-500 focus:outline-none"
+                />
+              </div>
+            </div>
+
+            <div className="space-y-2.5">
+              <div className="flex flex-wrap items-center justify-between gap-2">
+                <label className="block text-xs font-semibold text-slate-700">
+                  Product Images (Min 4 Photos — Synced, Phone Gallery, or AI Similar)
+                </label>
+                <button
+                  type="button"
+                  onClick={handleGenerateAiSimilarImages}
+                  disabled={isGeneratingAiImgs}
+                  className="px-3 py-1.5 rounded-xl bg-gradient-to-r from-violet-600 to-indigo-600 hover:brightness-110 text-white text-[11px] font-bold cursor-pointer disabled:opacity-60"
+                >
+                  {isGeneratingAiImgs
+                    ? 'Generating AI Photos...'
+                    : 'AI Similar 4 Photos'}
+                </button>
+              </div>
               <div className="flex flex-col sm:flex-row gap-2.5">
                 <input
                   type="text"
                   value={imageUrl}
-                  onChange={(e) => setImageUrl(e.target.value)}
+                  onChange={(e) => {
+                    setImageUrl(e.target.value);
+                    setGalleryImages(ensureFourProductImages(e.target.value));
+                  }}
                   placeholder="Paste https://... image URL or svg:kettle"
                   className="flex-1 h-11 px-3.5 rounded-xl border border-slate-200 text-sm focus:border-orange-500 focus:outline-none"
                 />
                 <label className="h-11 px-4 rounded-xl bg-navy-900 hover:bg-navy-800 text-white text-xs font-semibold flex items-center justify-center gap-2 whitespace-nowrap cursor-pointer">
                   <ImagePlus className="w-4 h-4" />
-                  <span>Phone Gallery</span>
+                  <span>Gallery (Up to 4)</span>
                   <input
                     type="file"
                     accept="image/*"
+                    multiple
                     onChange={handleGalleryUpload}
                     className="sr-only"
                   />
                 </label>
+              </div>
+              {/* 4+ Gallery Thumbnail Preview */}
+              <div className="grid grid-cols-4 gap-2 pt-1">
+                {galleryImages.slice(0, 4).map((gImg, idx) => (
+                  <div
+                    key={idx}
+                    className="aspect-square rounded-xl overflow-hidden border border-orange-200 bg-white"
+                  >
+                    <ProductIllustration
+                      imageUrl={gImg}
+                      title={`Preview ${idx + 1}`}
+                      className="!p-1"
+                    />
+                  </div>
+                ))}
               </div>
               <div className="flex items-center gap-1.5 overflow-x-auto no-scrollbar pt-1">
                 {SVG_PRESET_KEYS.slice(0, 8).map((preset) => (
                   <button
                     key={preset.key}
                     type="button"
-                    onClick={() => setImageUrl(preset.key)}
+                    onClick={() => {
+                      setImageUrl(preset.key);
+                      setGalleryImages(ensureFourProductImages(preset.key));
+                    }}
                     className={`px-2.5 py-1 rounded-lg text-[11px] font-medium whitespace-nowrap shrink-0 cursor-pointer ${
                       imageUrl === preset.key
                         ? 'bg-orange-500 text-white'
@@ -1216,20 +1403,36 @@ export const AdminPanel: React.FC<AdminPanelProps> = ({
                       {order.customer_name} · {order.customer_mobile}
                     </p>
                     <p className="text-slate-500">
-                      {order.delivery_address.street}, {order.delivery_address.city},{' '}
+                      {order.delivery_address.street}
+                      {order.delivery_address.landmark
+                        ? `, Near ${order.delivery_address.landmark}`
+                        : ''}
+                      {order.delivery_address.block
+                        ? `, Block ${order.delivery_address.block}`
+                        : ''}
+                      {order.delivery_address.district
+                        ? `, Dist. ${order.delivery_address.district}`
+                        : ''}
+                      , {order.delivery_address.city},{' '}
                       {order.delivery_address.state} - {order.delivery_address.pincode}
                     </p>
                     <p className="text-slate-500">
                       Payment:{' '}
                       {order.payment_method === 'COD'
                         ? 'Cash on Delivery'
-                        : `Online (${order.payment_reference})`}
+                        : `Online (${order.payment_reference})`}{' '}
+                      · Policy:{' '}
+                      <span className="font-semibold text-emerald-700">
+                        {order.return_policy === 'WRONG_DEFECTED_ONLY'
+                          ? 'Wrong/Defected Only (-3%)'
+                          : 'All Issue Easy Return'}
+                      </span>
                     </p>
                   </div>
 
                   <div className="space-y-2">
                     <p className="font-bold text-navy-900">
-                      Items & Hidden Source Links (Fulfillment)
+                      Items &amp; Hidden Source Links (Fulfillment)
                     </p>
                     <ul className="space-y-1.5">
                       {order.items.map((item, idx) => (
@@ -1238,7 +1441,9 @@ export const AdminPanel: React.FC<AdminPanelProps> = ({
                           className="flex items-center justify-between gap-2"
                         >
                           <span className="text-slate-700 truncate">
-                            {item.title} (x{item.quantity})
+                            {item.title} (x{item.quantity}
+                            {item.selectedSize ? `, ${item.selectedSize}` : ''}
+                            {item.selectedColor ? `, ${item.selectedColor}` : ''})
                           </span>
                           <a
                             href={item.product_link}

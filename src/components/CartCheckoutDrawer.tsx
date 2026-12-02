@@ -1,15 +1,19 @@
-import React, { useEffect, useState } from 'react';
+import React, { useEffect, useMemo, useState } from 'react';
 import {
   ArrowLeft,
+  Check,
   CheckCircle2,
   CreditCard,
   MapPin,
   Minus,
+  Palette,
   Plus,
+  Ruler,
   ShieldCheck,
   ShoppingBag,
   Smartphone,
   Sparkles,
+  Tag,
   Trash2,
   Truck,
   X,
@@ -20,10 +24,19 @@ import {
   Order,
   PaymentMethod,
   Product,
+  ReturnPolicyType,
   UserProfile,
 } from '../types';
 import { calculateCartSummary, formatINR, maskUpiId } from '../utils/pricing';
 import { ProductIllustration } from './ProductIllustration';
+
+export interface BuyNowRequest {
+  productId: string;
+  quantity: number;
+  selectedSize?: string;
+  selectedColor?: string;
+  nonce: number;
+}
 
 interface CartCheckoutDrawerProps {
   isOpen: boolean;
@@ -32,22 +45,65 @@ interface CartCheckoutDrawerProps {
   products: Product[];
   markupPercent: number;
   profile: UserProfile;
+  buyNowRequest: BuyNowRequest | null;
   onUpdateQty: (productId: string, qty: number) => void;
+  onUpdateCartItem: (productId: string, patch: Partial<CartItem>) => void;
   onRemoveItem: (productId: string) => void;
-  onPlaceOrder: (order: Order) => void;
+  onPlaceOrder: (order: Order, savedNewAddress?: DeliveryAddress) => void;
   onViewOrders: () => void;
 }
 
 const CITY_HINTS = [
-  { city: 'Bengaluru', state: 'Karnataka', pincode: '560038' },
-  { city: 'Mumbai', state: 'Maharashtra', pincode: '400001' },
-  { city: 'New Delhi', state: 'Delhi', pincode: '110001' },
-  { city: 'Noida', state: 'Uttar Pradesh', pincode: '201301' },
-  { city: 'Hyderabad', state: 'Telangana', pincode: '500001' },
-  { city: 'Pune', state: 'Maharashtra', pincode: '411001' },
-  { city: 'Jaipur', state: 'Rajasthan', pincode: '302001' },
-  { city: 'Kolkata', state: 'West Bengal', pincode: '700001' },
+  { city: 'Patna', district: 'Patna', state: 'Bihar', pincode: '800001' },
+  { city: 'Noida', district: 'Gautam Buddh Nagar', state: 'Uttar Pradesh', pincode: '201301' },
+  { city: 'Lucknow', district: 'Lucknow', state: 'Uttar Pradesh', pincode: '226001' },
+  { city: 'New Delhi', district: 'Central Delhi', state: 'Delhi', pincode: '110001' },
+  { city: 'Jaipur', district: 'Jaipur', state: 'Rajasthan', pincode: '302001' },
+  { city: 'Mumbai', district: 'Mumbai', state: 'Maharashtra', pincode: '400001' },
+  { city: 'Bengaluru', district: 'Bengaluru Urban', state: 'Karnataka', pincode: '560038' },
+  { city: 'Kolkata', district: 'Kolkata', state: 'West Bengal', pincode: '700001' },
 ];
+
+const STANDARD_SIZE_OPTIONS = [
+  'Child (2-4Y)',
+  'Child (5-7Y)',
+  'Child (8-12Y)',
+  'S',
+  'M',
+  'L',
+  'XL',
+  'XXL',
+  'XXXL',
+  'Free Size',
+];
+
+const DEFAULT_COLOR_OPTIONS = [
+  'Royal Navy',
+  'Sunset Orange',
+  'Jet Black',
+  'Emerald Green',
+  'Rose Pink',
+  'Pearl White',
+];
+
+function getColorHex(name: string): string {
+  const lower = name.toLowerCase();
+  if (lower.includes('navy')) return '#1e3a8a';
+  if (lower.includes('blue') || lower.includes('sky')) return '#0284c7';
+  if (lower.includes('orange') || lower.includes('tangerine') || lower.includes('rust'))
+    return '#f97316';
+  if (lower.includes('pink') || lower.includes('rose')) return '#ec4899';
+  if (lower.includes('red') || lower.includes('crimson') || lower.includes('ruby'))
+    return '#e11d48';
+  if (lower.includes('green') || lower.includes('emerald') || lower.includes('mint'))
+    return '#10b981';
+  if (lower.includes('yellow') || lower.includes('gold')) return '#eab308';
+  if (lower.includes('black') || lower.includes('charcoal')) return '#0f172a';
+  if (lower.includes('white') || lower.includes('ivory') || lower.includes('silver'))
+    return '#e2e8f0';
+  if (lower.includes('violet') || lower.includes('purple')) return '#7c3aed';
+  return '#f97316';
+}
 
 export const CartCheckoutDrawer: React.FC<CartCheckoutDrawerProps> = ({
   isOpen,
@@ -56,23 +112,43 @@ export const CartCheckoutDrawer: React.FC<CartCheckoutDrawerProps> = ({
   products,
   markupPercent,
   profile,
+  buyNowRequest,
   onUpdateQty,
+  onUpdateCartItem,
   onRemoveItem,
   onPlaceOrder,
-  onViewOrders,
 }) => {
-  const [step, setStep] = useState<'cart' | 'checkout' | 'razorpay' | 'success'>('cart');
-  const [confirmedOrder, setConfirmedOrder] = useState<Order | null>(null);
+  const [step, setStep] = useState<'options' | 'cart' | 'checkout' | 'razorpay'>('cart');
+  const [activeProductId, setActiveProductId] = useState<string | null>(null);
 
-  const defaultAddr =
-    profile.addresses.find((a) => a.isDefault) || profile.addresses[0];
+  // Return Policy & Variants State
+  const [selectedColor, setSelectedColor] = useState('');
+  const [selectedSize, setSelectedSize] = useState('');
+  const [returnPolicy, setReturnPolicy] =
+    useState<ReturnPolicyType>('ALL_ISSUE_EASY');
 
-  const [fullName, setFullName] = useState(defaultAddr?.fullName || profile.fullName || '');
-  const [mobile, setMobile] = useState(defaultAddr?.mobile || profile.mobile || '');
-  const [street, setStreet] = useState(defaultAddr?.street || '');
-  const [city, setCity] = useState(defaultAddr?.city || '');
-  const [stateName, setStateName] = useState(defaultAddr?.state || '');
-  const [pincode, setPincode] = useState(defaultAddr?.pincode || '');
+  // Existing customer address selection vs new address form
+  const hasExistingAddresses = profile.addresses.length > 0;
+  const [selectedAddressId, setSelectedAddressId] = useState<string>(
+    profile.addresses.find((a) => a.isDefault)?.id ||
+      profile.addresses[0]?.id ||
+      ''
+  );
+  const [useNewAddressForm, setUseNewAddressForm] = useState<boolean>(
+    !hasExistingAddresses
+  );
+
+  // Detailed First-Time Address Fields
+  const [fullName, setFullName] = useState(profile.fullName || '');
+  const [mobile, setMobile] = useState(profile.mobile || '');
+  const [street, setStreet] = useState('');
+  const [landmark, setLandmark] = useState('');
+  const [block, setBlock] = useState('');
+  const [district, setDistrict] = useState('');
+  const [city, setCity] = useState('');
+  const [stateName, setStateName] = useState('');
+  const [pincode, setPincode] = useState('');
+
   const [paymentMethod, setPaymentMethod] = useState<PaymentMethod>('COD');
   const [sandboxUpi, setSandboxUpi] = useState(
     profile.upi?.upiId || 'customer@okicici'
@@ -80,91 +156,194 @@ export const CartCheckoutDrawer: React.FC<CartCheckoutDrawerProps> = ({
   const [formError, setFormError] = useState('');
   const [processingPayment, setProcessingPayment] = useState(false);
 
+  // Sync Buy Now trigger -> open options step directly (Colour -> Size -> Return Policy)
   useEffect(() => {
-    if (isOpen && step === 'success' && cart.length > 0) {
+    if (!isOpen) return;
+    if (buyNowRequest) {
+      const prod = products.find((p) => p.id === buyNowRequest.productId);
+      setActiveProductId(buyNowRequest.productId);
+      setSelectedColor(
+        buyNowRequest.selectedColor ||
+          prod?.colors?.[0] ||
+          DEFAULT_COLOR_OPTIONS[0]
+      );
+      setSelectedSize(
+        buyNowRequest.selectedSize || prod?.sizes?.[0] || 'M'
+      );
+      setReturnPolicy('ALL_ISSUE_EASY');
+      setStep('options');
+      setFormError('');
+    } else {
       setStep('cart');
     }
-  }, [isOpen, cart.length, step]);
+  }, [isOpen, buyNowRequest, products]);
+
+  // Keep address mode synchronized with profile.addresses
+  useEffect(() => {
+    if (profile.addresses.length > 0) {
+      if (!selectedAddressId || !profile.addresses.some((a) => a.id === selectedAddressId)) {
+        const def =
+          profile.addresses.find((a) => a.isDefault) || profile.addresses[0];
+        setSelectedAddressId(def.id);
+      }
+      setUseNewAddressForm(false);
+    } else {
+      setSelectedAddressId('');
+      setUseNewAddressForm(true);
+    }
+  }, [profile.addresses, selectedAddressId]);
+
+  useEffect(() => {
+    if (!fullName && profile.fullName) setFullName(profile.fullName);
+    if (!mobile && profile.mobile) setMobile(profile.mobile);
+  }, [profile.fullName, profile.mobile, fullName, mobile]);
+
+  const activeBuyNowProduct = useMemo(
+    () => products.find((p) => p.id === activeProductId) || null,
+    [products, activeProductId]
+  );
+
+  const summary = useMemo(
+    () => calculateCartSummary(cart, products, markupPercent, returnPolicy),
+    [cart, products, markupPercent, returnPolicy]
+  );
 
   if (!isOpen) return null;
 
-  const summary = calculateCartSummary(cart, products, markupPercent);
+  const availableColors = Array.from(
+    new Set([
+      ...(activeBuyNowProduct?.colors || []),
+      ...DEFAULT_COLOR_OPTIONS,
+    ])
+  ).slice(0, 8);
 
-  const applySavedAddress = (addr: DeliveryAddress) => {
-    setFullName(addr.fullName);
-    setMobile(addr.mobile);
-    setStreet(addr.street);
-    setCity(addr.city);
-    setStateName(addr.state);
-    setPincode(addr.pincode);
-    setFormError('');
-  };
+  const availableSizes = Array.from(
+    new Set([
+      ...(activeBuyNowProduct?.sizes || []),
+      ...STANDARD_SIZE_OPTIONS,
+    ])
+  );
 
   const applyCityHint = (hint: (typeof CITY_HINTS)[number]) => {
     setCity(hint.city);
+    setDistrict(hint.district);
     setStateName(hint.state);
     setPincode(hint.pincode);
     setFormError('');
   };
 
-  const validateAddress = (): boolean => {
+  const handleConfirmOptions = () => {
+    if (activeProductId) {
+      onUpdateCartItem(activeProductId, {
+        selectedColor: selectedColor || availableColors[0],
+        selectedSize: selectedSize || availableSizes[0],
+        returnPolicy,
+      });
+    }
+    setFormError('');
+    setStep('checkout');
+  };
+
+  const getSelectedOrNewAddress = (): {
+    address: DeliveryAddress | null;
+    isNew: boolean;
+  } => {
+    if (!useNewAddressForm && selectedAddressId) {
+      const existing = profile.addresses.find((a) => a.id === selectedAddressId);
+      if (existing) {
+        return { address: existing, isNew: false };
+      }
+    }
+
     if (!fullName.trim() || fullName.trim().length < 2) {
       setFormError('Please enter recipient full name.');
-      return false;
+      return { address: null, isNew: true };
     }
     if (!/^[6-9]\d{9}$/.test(mobile.trim())) {
       setFormError('Please enter a valid 10-digit Indian mobile number.');
-      return false;
+      return { address: null, isNew: true };
     }
-    if (!street.trim() || street.trim().length < 5) {
-      setFormError('Please enter house/flat number and street address.');
-      return false;
+    if (!street.trim() || street.trim().length < 4) {
+      setFormError('Please enter House No., Village, Colony or Street.');
+      return { address: null, isNew: true };
+    }
+    if (!landmark.trim()) {
+      setFormError('Please enter Near / Landmark (e.g. Near Shiv Mandir).');
+      return { address: null, isNew: true };
+    }
+    if (!block.trim()) {
+      setFormError('Please enter Block / Tehsil name.');
+      return { address: null, isNew: true };
+    }
+    if (!district.trim()) {
+      setFormError('Please enter District name.');
+      return { address: null, isNew: true };
     }
     if (!city.trim() || !stateName.trim()) {
-      setFormError('Please enter both City and State.');
-      return false;
+      setFormError('Please enter both City/Town and State.');
+      return { address: null, isNew: true };
     }
     if (!/^\d{6}$/.test(pincode.trim())) {
-      setFormError('Please enter a valid 6-digit Pincode.');
-      return false;
+      setFormError('Please enter a valid 6-digit PIN Code.');
+      return { address: null, isNew: true };
     }
-    setFormError('');
-    return true;
+
+    const built: DeliveryAddress = {
+      id: `addr-${Date.now()}`,
+      label: profile.addresses.length === 0 ? 'Home' : 'Saved Address',
+      fullName: fullName.trim(),
+      mobile: mobile.trim(),
+      street: street.trim(),
+      landmark: landmark.trim(),
+      block: block.trim(),
+      district: district.trim(),
+      city: city.trim(),
+      state: stateName.trim(),
+      pincode: pincode.trim(),
+      isDefault: profile.addresses.length === 0,
+    };
+    return { address: built, isNew: true };
   };
 
   const finalizeOrder = (method: PaymentMethod, paymentRef?: string) => {
+    const { address, isNew } = getSelectedOrNewAddress();
+    if (!address) return;
+
     const orderId = `HS-2026-${Math.floor(1000 + Math.random() * 9000)}`;
     const newOrder: Order = {
       id: orderId,
       created_at: new Date().toISOString(),
-      customer_name: fullName.trim(),
-      customer_mobile: mobile.trim(),
+      customer_name: address.fullName,
+      customer_mobile: address.mobile,
       customer_email: profile.email || 'customer@homeshop.in',
-      delivery_address: {
-        id: `addr-${Date.now()}`,
-        label: 'Delivery',
-        fullName: fullName.trim(),
-        mobile: mobile.trim(),
-        street: street.trim(),
-        city: city.trim(),
-        state: stateName.trim(),
-        pincode: pincode.trim(),
-      },
-      items: summary.lineItems.map((line) => ({
-        productId: line.product.id,
-        title: line.product.title,
-        category: line.product.category,
-        image_url: line.product.image_url,
-        quantity: line.quantity,
-        listing_price: line.pricing.listingPrice,
-        app_discount_percent: line.pricing.appDiscountPercent,
-        final_unit_price: line.pricing.finalPrice,
-        supplier_base_price: line.product.supplier_base_price,
-        product_link: line.product.product_link,
-      })),
+      delivery_address: address,
+      items: summary.lineItems.map((line) => {
+        const cartEntry = cart.find((c) => c.productId === line.product.id);
+        return {
+          productId: line.product.id,
+          title: line.product.title,
+          category: line.product.category,
+          image_url: line.product.image_url,
+          quantity: line.quantity,
+          selectedSize:
+            cartEntry?.selectedSize ||
+            (line.product.id === activeProductId ? selectedSize : line.product.sizes?.[0]),
+          selectedColor:
+            cartEntry?.selectedColor ||
+            (line.product.id === activeProductId ? selectedColor : line.product.colors?.[0]),
+          returnPolicy,
+          listing_price: line.pricing.listingPrice,
+          app_discount_percent: line.pricing.appDiscountPercent,
+          final_unit_price: line.pricing.finalPrice,
+          supplier_base_price: line.product.supplier_base_price,
+          product_link: line.product.product_link,
+        };
+      }),
       listing_total: summary.listingTotal,
       app_discount_amount: summary.appDiscountTotal,
       app_discount_percent_avg: summary.avgDiscountPercent,
+      extra_policy_discount_amount: summary.extraWrongDefectedDiscount,
+      return_policy: returnPolicy,
       final_paid_amount: summary.finalPayable,
       supplier_base_cost_total: summary.supplierCostTotal,
       net_profit: summary.estimatedNetProfit,
@@ -174,14 +353,15 @@ export const CartCheckoutDrawer: React.FC<CartCheckoutDrawerProps> = ({
       is_new_for_admin: true,
     };
 
-    onPlaceOrder(newOrder);
-    setConfirmedOrder(newOrder);
-    setStep('success');
+    onPlaceOrder(newOrder, isNew ? address : undefined);
+    onClose();
   };
 
   const handleProceedOrder = (e: React.FormEvent) => {
     e.preventDefault();
-    if (!validateAddress()) return;
+    const { address } = getSelectedOrNewAddress();
+    if (!address) return;
+    setFormError('');
 
     if (paymentMethod === 'COD') {
       finalizeOrder('COD', 'COD-VERIFY');
@@ -192,7 +372,7 @@ export const CartCheckoutDrawer: React.FC<CartCheckoutDrawerProps> = ({
 
   const handleSimulateRazorpay = () => {
     if (!sandboxUpi.includes('@')) {
-      setFormError('Enter a valid UPI ID for sandbox demo (e.g. name@okicici).');
+      setFormError('Enter a valid UPI ID (e.g. name@okicici).');
       return;
     }
     setFormError('');
@@ -201,70 +381,272 @@ export const CartCheckoutDrawer: React.FC<CartCheckoutDrawerProps> = ({
       setProcessingPayment(false);
       const ref = `RZP-UPI-${Math.floor(100000 + Math.random() * 900000)}`;
       finalizeOrder('ONLINE_UPI_RAZORPAY', ref);
-    }, 900);
+    }, 750);
   };
 
-  const resetAndClose = () => {
-    setStep('cart');
-    setConfirmedOrder(null);
-    onClose();
+  const handleBackStep = () => {
+    if (step === 'razorpay') {
+      setStep('checkout');
+    } else if (step === 'checkout') {
+      setStep(activeBuyNowProduct ? 'options' : 'cart');
+    }
   };
 
   return (
     <div
       role="dialog"
       aria-modal="true"
-      aria-label="Shopping Cart and Checkout"
-      onClick={resetAndClose}
-      className="fixed inset-0 z-50 bg-navy-950/55 backdrop-blur-xs flex justify-end"
+      aria-label="Shopping Cart and Buy Now Checkout"
+      onClick={onClose}
+      className="fixed inset-0 z-50 bg-navy-950/60 backdrop-blur-xs flex justify-end"
     >
       <div
         onClick={(e) => e.stopPropagation()}
-        className="w-full max-w-lg bg-white h-full flex flex-col shadow-2xl border-l border-slate-200"
+        className="w-full max-w-lg bg-white h-full flex flex-col shadow-2xl border-l border-orange-200"
       >
         {/* Drawer Header */}
-        <div className="px-5 py-4 border-b border-slate-200 flex items-center justify-between gap-3 bg-white">
+        <div className="px-5 py-4 border-b border-orange-100 flex items-center justify-between gap-3 bg-gradient-to-r from-orange-50/70 via-white to-indigo-50/70">
           <div className="flex items-center gap-2.5">
             {(step === 'checkout' || step === 'razorpay') && (
               <button
                 type="button"
                 aria-label="Back"
-                onClick={() =>
-                  setStep(step === 'razorpay' ? 'checkout' : 'cart')
-                }
-                className="w-9 h-9 rounded-xl hover:bg-slate-100 flex items-center justify-center text-navy-900 cursor-pointer"
+                onClick={handleBackStep}
+                className="w-9 h-9 rounded-xl hover:bg-orange-100 flex items-center justify-center text-navy-900 cursor-pointer"
               >
                 <ArrowLeft className="w-4.5 h-4.5" />
               </button>
             )}
             <div>
-              <h2 className="text-base font-bold text-navy-900">
+              <h2 className="text-base font-extrabold text-navy-900">
+                {step === 'options' && 'Select Colour, Size & Return Policy'}
                 {step === 'cart' && `Shopping Cart (${summary.totalItems})`}
-                {step === 'checkout' && 'Delivery & Payment'}
-                {step === 'razorpay' && 'Razorpay / UPI Sandbox'}
-                {step === 'success' && 'Order Confirmed'}
+                {step === 'checkout' && 'Delivery Address & Confirm Order'}
+                {step === 'razorpay' && 'Online Payment Verification'}
               </h2>
-              <p className="text-xs text-slate-500">
+              <p className="text-[11px] text-slate-500">
+                {step === 'options' &&
+                  'Wrong/Defected Return choose karne par Extra 3% kam lagega!'}
                 {step === 'cart' && 'Extra 4%–8% app-exclusive savings applied'}
-                {step === 'checkout' && 'Free delivery across India'}
-                {step === 'razorpay' && 'Instant demo checkout verification'}
-                {step === 'success' && 'Ready for supplier dispatch'}
+                {step === 'checkout' &&
+                  (hasExistingAddresses
+                    ? 'Existing Customer: Address tick/select karein ya naya jodein'
+                    : 'First Time Order: Landmark, Block & District details bharein')}
+                {step === 'razorpay' && 'Instant UPI verification'}
               </p>
             </div>
           </div>
 
           <button
             type="button"
-            aria-label="Close cart"
-            onClick={resetAndClose}
-            className="w-9 h-9 rounded-xl hover:bg-slate-100 flex items-center justify-center text-slate-500 cursor-pointer"
+            aria-label="Close drawer"
+            onClick={onClose}
+            className="w-9 h-9 rounded-xl hover:bg-orange-100 flex items-center justify-center text-slate-500 cursor-pointer"
           >
             <X className="w-5 h-5" />
           </button>
         </div>
 
         {/* Drawer Body */}
-        <div className="flex-1 overflow-y-auto p-5 space-y-5">
+        <div className="flex-1 overflow-y-auto p-4 sm:p-5 space-y-5">
+          {/* STEP: BUY NOW OPTIONS (Colour -> Size (Child..XXXL) -> Return Policy (-3% on Wrong/Defected)) */}
+          {step === 'options' && activeBuyNowProduct && (
+            <div className="space-y-5">
+              {/* Product Preview Card */}
+              <div className="p-3.5 rounded-2xl bg-gradient-to-r from-orange-50 via-white to-sky-50 border border-orange-200 flex items-center gap-3">
+                <div className="w-18 h-18 rounded-xl overflow-hidden border border-orange-200 bg-white shrink-0">
+                  <ProductIllustration
+                    imageUrl={activeBuyNowProduct.image_url}
+                    title={activeBuyNowProduct.title}
+                    className="!p-1"
+                  />
+                </div>
+                <div className="min-w-0 flex-1">
+                  <span className="text-[10px] font-bold text-orange-600 uppercase">
+                    {activeBuyNowProduct.category}
+                  </span>
+                  <h3 className="text-sm font-bold text-navy-900 line-clamp-2 leading-snug">
+                    {activeBuyNowProduct.title}
+                  </h3>
+                  <p className="text-xs font-extrabold text-emerald-700 mt-0.5 tabular-nums">
+                    Payable: {formatINR(summary.finalPayable)}
+                    {summary.extraWrongDefectedDiscount > 0 && (
+                      <span className="ml-1.5 text-[10px] text-rose-600">
+                        (Extra 3% OFF applied!)
+                      </span>
+                    )}
+                  </p>
+                </div>
+              </div>
+
+              {/* 1. Select Colour */}
+              <div className="space-y-2">
+                <label className="text-xs font-extrabold text-navy-900 flex items-center gap-1.5">
+                  <Palette className="w-4 h-4 text-orange-500" />
+                  <span>1. Select Colour:</span>
+                  <span className="text-orange-600">{selectedColor}</span>
+                </label>
+                <div className="flex flex-wrap gap-2">
+                  {availableColors.map((col) => {
+                    const active = selectedColor === col;
+                    return (
+                      <button
+                        key={col}
+                        type="button"
+                        onClick={() => setSelectedColor(col)}
+                        className={`px-3 py-1.5 rounded-xl text-xs font-bold border flex items-center gap-1.5 transition-all cursor-pointer ${
+                          active
+                            ? 'bg-orange-50 border-orange-500 text-orange-700 ring-2 ring-orange-200'
+                            : 'bg-white border-slate-200 text-slate-700 hover:border-orange-300'
+                        }`}
+                      >
+                        <span
+                          className="w-3.5 h-3.5 rounded-full border border-slate-300 shrink-0"
+                          style={{ backgroundColor: getColorHex(col) }}
+                        />
+                        <span>{col}</span>
+                        {active && <Check className="w-3.5 h-3.5 text-orange-600" />}
+                      </button>
+                    );
+                  })}
+                </div>
+              </div>
+
+              {/* 2. Select Size (Child, S, M, L, XL, XXL, XXXL etc.) */}
+              <div className="space-y-2">
+                <label className="text-xs font-extrabold text-navy-900 flex items-center gap-1.5">
+                  <Ruler className="w-4 h-4 text-indigo-600" />
+                  <span>2. Select Size (Child / S / M / L / XL / XXXL):</span>
+                  <span className="text-indigo-700">{selectedSize}</span>
+                </label>
+                <div className="flex flex-wrap gap-1.5">
+                  {availableSizes.map((sz) => {
+                    const active = selectedSize === sz;
+                    return (
+                      <button
+                        key={sz}
+                        type="button"
+                        onClick={() => setSelectedSize(sz)}
+                        className={`px-3 py-1.5 rounded-xl text-xs font-bold border transition-all cursor-pointer ${
+                          active
+                            ? 'bg-navy-900 border-navy-900 text-white shadow-xs'
+                            : 'bg-white border-slate-200 text-navy-900 hover:border-orange-400'
+                        }`}
+                      >
+                        {sz}
+                      </button>
+                    );
+                  })}
+                </div>
+              </div>
+
+              {/* 3. Select Return Policy */}
+              <div className="space-y-2.5">
+                <label className="text-xs font-extrabold text-navy-900 flex items-center gap-1.5">
+                  <ShieldCheck className="w-4 h-4 text-emerald-600" />
+                  <span>3. Select Return Policy:</span>
+                </label>
+
+                <button
+                  type="button"
+                  onClick={() => setReturnPolicy('ALL_ISSUE_EASY')}
+                  className={`w-full text-left p-3.5 rounded-2xl border-2 transition-all cursor-pointer flex items-start gap-3 ${
+                    returnPolicy === 'ALL_ISSUE_EASY'
+                      ? 'border-navy-900 bg-indigo-50/60 shadow-xs'
+                      : 'border-slate-200 hover:border-slate-300 bg-white'
+                  }`}
+                >
+                  <div
+                    className={`w-5 h-5 rounded-full border-2 flex items-center justify-center shrink-0 mt-0.5 ${
+                      returnPolicy === 'ALL_ISSUE_EASY'
+                        ? 'border-navy-900 bg-navy-900 text-white'
+                        : 'border-slate-300'
+                    }`}
+                  >
+                    {returnPolicy === 'ALL_ISSUE_EASY' && (
+                      <Check className="w-3 h-3" />
+                    )}
+                  </div>
+                  <div className="flex-1">
+                    <div className="flex items-center justify-between gap-2">
+                      <span className="text-xs sm:text-sm font-extrabold text-navy-900">
+                        All Issue Easy Reply &amp; Return
+                      </span>
+                      <span className="text-[11px] font-bold text-slate-600">
+                        Standard Price
+                      </span>
+                    </div>
+                    <p className="text-[11px] text-slate-500 mt-0.5">
+                      Size, colour, fit ya kisi bhi issue par aasaan return &amp; fast reply support.
+                    </p>
+                  </div>
+                </button>
+
+                <button
+                  type="button"
+                  onClick={() => setReturnPolicy('WRONG_DEFECTED_ONLY')}
+                  className={`w-full text-left p-3.5 rounded-2xl border-2 transition-all cursor-pointer flex items-start gap-3 ${
+                    returnPolicy === 'WRONG_DEFECTED_ONLY'
+                      ? 'border-emerald-600 bg-emerald-50/70 shadow-sm'
+                      : 'border-emerald-200 hover:border-emerald-400 bg-emerald-50/20'
+                  }`}
+                >
+                  <div
+                    className={`w-5 h-5 rounded-full border-2 flex items-center justify-center shrink-0 mt-0.5 ${
+                      returnPolicy === 'WRONG_DEFECTED_ONLY'
+                        ? 'border-emerald-600 bg-emerald-600 text-white'
+                        : 'border-emerald-400'
+                    }`}
+                  >
+                    {returnPolicy === 'WRONG_DEFECTED_ONLY' && (
+                      <Check className="w-3 h-3" />
+                    )}
+                  </div>
+                  <div className="flex-1">
+                    <div className="flex items-center justify-between gap-2 flex-wrap">
+                      <span className="text-xs sm:text-sm font-extrabold text-navy-900">
+                        Only Wrong / Defected Item Allowed
+                      </span>
+                      <span className="px-2 py-0.5 rounded-lg bg-gradient-to-r from-emerald-600 to-teal-600 text-white text-[10px] font-extrabold shadow-2xs">
+                        Extra 3% Kam Lagega!
+                      </span>
+                    </div>
+                    <p className="text-[11px] text-emerald-800 font-medium mt-0.5">
+                      Sirf galat ya kharab item par return — aapko turant Extra 3% OFF discount milega!
+                    </p>
+                  </div>
+                </button>
+              </div>
+
+              {/* Price Summary in Options */}
+              <div className="rounded-2xl border border-orange-200 bg-orange-50/50 p-3.5 space-y-1.5 text-xs">
+                <div className="flex justify-between text-slate-600">
+                  <span>Listing Price</span>
+                  <span className="tabular-nums">{formatINR(summary.listingTotal)}</span>
+                </div>
+                <div className="flex justify-between text-emerald-700 font-semibold">
+                  <span>App Discount ({summary.avgDiscountPercent}% OFF)</span>
+                  <span className="tabular-nums">-{formatINR(summary.appDiscountTotal)}</span>
+                </div>
+                {summary.extraWrongDefectedDiscount > 0 && (
+                  <div className="flex justify-between text-emerald-700 font-extrabold">
+                    <span>Wrong/Defected Policy Extra 3% OFF</span>
+                    <span className="tabular-nums">
+                      -{formatINR(summary.extraWrongDefectedDiscount)}
+                    </span>
+                  </div>
+                )}
+                <div className="pt-1.5 border-t border-orange-200 flex justify-between items-baseline">
+                  <span className="font-extrabold text-navy-900">Final Payable</span>
+                  <span className="text-lg font-black text-navy-900 tabular-nums">
+                    {formatINR(summary.finalPayable)}
+                  </span>
+                </div>
+              </div>
+            </div>
+          )}
+
+          {/* STEP: CART */}
           {step === 'cart' && (
             <>
               {summary.lineItems.length === 0 ? (
@@ -280,7 +662,7 @@ export const CartCheckoutDrawer: React.FC<CartCheckoutDrawerProps> = ({
                   </p>
                   <button
                     type="button"
-                    onClick={resetAndClose}
+                    onClick={onClose}
                     className="px-5 py-2.5 rounded-xl bg-navy-900 text-white text-xs font-semibold hover:bg-orange-500 transition-colors cursor-pointer"
                   >
                     Browse Products
@@ -289,82 +671,148 @@ export const CartCheckoutDrawer: React.FC<CartCheckoutDrawerProps> = ({
               ) : (
                 <>
                   <ul className="space-y-3">
-                    {summary.lineItems.map((line) => (
-                      <li
-                        key={line.product.id}
-                        className="p-3.5 rounded-2xl border border-slate-200 bg-slate-50/50 flex gap-3.5"
-                      >
-                        <div className="w-20 h-20 rounded-xl overflow-hidden border border-slate-200 bg-white shrink-0">
-                          <ProductIllustration
-                            imageUrl={line.product.image_url}
-                            title={line.product.title}
-                            className="!p-1.5"
-                          />
-                        </div>
-
-                        <div className="flex-1 min-w-0 flex flex-col justify-between">
-                          <div className="flex items-start justify-between gap-2">
-                            <div className="min-w-0">
-                              <p className="text-xs font-medium text-slate-500">
-                                {line.product.category}
-                              </p>
-                              <h3 className="text-sm font-semibold text-navy-900 line-clamp-1">
-                                {line.product.title}
-                              </h3>
-                            </div>
-                            <button
-                              type="button"
-                              aria-label={`Remove ${line.product.title}`}
-                              onClick={() => onRemoveItem(line.product.id)}
-                              className="w-8 h-8 rounded-lg hover:bg-rose-50 text-slate-400 hover:text-rose-600 flex items-center justify-center shrink-0 cursor-pointer"
-                            >
-                              <Trash2 className="w-4 h-4" />
-                            </button>
+                    {summary.lineItems.map((line) => {
+                      const entry = cart.find(
+                        (c) => c.productId === line.product.id
+                      );
+                      return (
+                        <li
+                          key={line.product.id}
+                          className="p-3.5 rounded-2xl border border-slate-200 bg-slate-50/50 flex gap-3.5"
+                        >
+                          <div className="w-20 h-20 rounded-xl overflow-hidden border border-slate-200 bg-white shrink-0">
+                            <ProductIllustration
+                              imageUrl={line.product.image_url}
+                              title={line.product.title}
+                              className="!p-1.5"
+                            />
                           </div>
 
-                          <div className="flex items-center justify-between gap-2 mt-2">
-                            <div>
-                              <span className="text-sm font-bold text-navy-900 tabular-nums">
-                                {formatINR(line.lineFinal)}
-                              </span>
-                              <span className="ml-1.5 text-xs text-slate-400 line-through tabular-nums">
-                                {formatINR(line.lineListing)}
-                              </span>
-                              <span className="ml-1.5 text-[11px] font-semibold text-orange-600">
-                                {line.pricing.appDiscountPercent}% OFF
-                              </span>
+                          <div className="flex-1 min-w-0 flex flex-col justify-between">
+                            <div className="flex items-start justify-between gap-2">
+                              <div className="min-w-0">
+                                <p className="text-xs font-medium text-slate-500">
+                                  {line.product.category}
+                                  {entry?.selectedSize
+                                    ? ` · Size: ${entry.selectedSize}`
+                                    : ''}
+                                  {entry?.selectedColor
+                                    ? ` · ${entry.selectedColor}`
+                                    : ''}
+                                </p>
+                                <h3 className="text-sm font-semibold text-navy-900 line-clamp-1">
+                                  {line.product.title}
+                                </h3>
+                              </div>
+                              <button
+                                type="button"
+                                aria-label={`Remove ${line.product.title}`}
+                                onClick={() => onRemoveItem(line.product.id)}
+                                className="w-8 h-8 rounded-lg hover:bg-rose-50 text-slate-400 hover:text-rose-600 flex items-center justify-center shrink-0 cursor-pointer"
+                              >
+                                <Trash2 className="w-4 h-4" />
+                              </button>
                             </div>
 
-                            <div className="flex items-center gap-1 border border-slate-200 bg-white rounded-lg p-0.5">
-                              <button
-                                type="button"
-                                aria-label="Decrease quantity"
-                                onClick={() =>
-                                  onUpdateQty(line.product.id, line.quantity - 1)
-                                }
-                                className="w-7 h-7 rounded-md hover:bg-slate-100 flex items-center justify-center cursor-pointer"
-                              >
-                                <Minus className="w-3.5 h-3.5" />
-                              </button>
-                              <span className="w-6 text-center text-xs font-bold tabular-nums">
-                                {line.quantity}
-                              </span>
-                              <button
-                                type="button"
-                                aria-label="Increase quantity"
-                                onClick={() =>
-                                  onUpdateQty(line.product.id, line.quantity + 1)
-                                }
-                                className="w-7 h-7 rounded-md hover:bg-slate-100 flex items-center justify-center cursor-pointer"
-                              >
-                                <Plus className="w-3.5 h-3.5" />
-                              </button>
+                            <div className="flex items-center justify-between gap-2 mt-2 flex-wrap">
+                              <div>
+                                <span className="text-sm font-bold text-navy-900 tabular-nums">
+                                  {formatINR(line.lineFinal)}
+                                </span>
+                                <span className="ml-1.5 text-xs text-slate-400 line-through tabular-nums">
+                                  {formatINR(line.lineListing)}
+                                </span>
+                                <span className="ml-1.5 text-[11px] font-semibold text-orange-600">
+                                  {line.pricing.appDiscountPercent}% OFF
+                                </span>
+                              </div>
+
+                              <div className="flex items-center gap-1.5">
+                                <div className="flex items-center gap-1 border border-slate-200 bg-white rounded-lg p-0.5">
+                                  <button
+                                    type="button"
+                                    aria-label="Decrease quantity"
+                                    onClick={() =>
+                                      onUpdateQty(line.product.id, line.quantity - 1)
+                                    }
+                                    className="w-7 h-7 rounded-md hover:bg-slate-100 flex items-center justify-center cursor-pointer"
+                                  >
+                                    <Minus className="w-3.5 h-3.5" />
+                                  </button>
+                                  <span className="w-6 text-center text-xs font-bold tabular-nums">
+                                    {line.quantity}
+                                  </span>
+                                  <button
+                                    type="button"
+                                    aria-label="Increase quantity"
+                                    onClick={() =>
+                                      onUpdateQty(line.product.id, line.quantity + 1)
+                                    }
+                                    className="w-7 h-7 rounded-md hover:bg-slate-100 flex items-center justify-center cursor-pointer"
+                                  >
+                                    <Plus className="w-3.5 h-3.5" />
+                                  </button>
+                                </div>
+
+                                <button
+                                  type="button"
+                                  onClick={() => {
+                                    setActiveProductId(line.product.id);
+                                    setSelectedColor(
+                                      entry?.selectedColor ||
+                                        line.product.colors?.[0] ||
+                                        DEFAULT_COLOR_OPTIONS[0]
+                                    );
+                                    setSelectedSize(
+                                      entry?.selectedSize ||
+                                        line.product.sizes?.[0] ||
+                                        'M'
+                                    );
+                                    setStep('options');
+                                  }}
+                                  className="px-2.5 h-8 rounded-lg bg-gradient-to-r from-orange-500 to-rose-500 hover:brightness-110 text-white text-[11px] font-extrabold cursor-pointer shadow-2xs"
+                                >
+                                  Buy Now
+                                </button>
+                              </div>
                             </div>
                           </div>
-                        </div>
-                      </li>
-                    ))}
+                        </li>
+                      );
+                    })}
                   </ul>
+
+                  {/* Quick Return Policy Toggle in Cart */}
+                  <div className="rounded-2xl border border-emerald-200 bg-emerald-50/40 p-3.5 space-y-2">
+                    <p className="text-xs font-extrabold text-navy-900 flex items-center gap-1.5">
+                      <Tag className="w-3.5 h-3.5 text-emerald-600" />
+                      <span>Return Policy (Extra 3% Discount Option)</span>
+                    </p>
+                    <div className="grid grid-cols-2 gap-2">
+                      <button
+                        type="button"
+                        onClick={() => setReturnPolicy('ALL_ISSUE_EASY')}
+                        className={`p-2 rounded-xl border text-left text-[11px] font-bold cursor-pointer ${
+                          returnPolicy === 'ALL_ISSUE_EASY'
+                            ? 'bg-navy-900 text-white border-navy-900'
+                            : 'bg-white text-slate-700 border-slate-200'
+                        }`}
+                      >
+                        All Issue Easy Return
+                      </button>
+                      <button
+                        type="button"
+                        onClick={() => setReturnPolicy('WRONG_DEFECTED_ONLY')}
+                        className={`p-2 rounded-xl border text-left text-[11px] font-bold cursor-pointer ${
+                          returnPolicy === 'WRONG_DEFECTED_ONLY'
+                            ? 'bg-emerald-600 text-white border-emerald-600'
+                            : 'bg-white text-emerald-800 border-emerald-300'
+                        }`}
+                      >
+                        Wrong/Defected Only (-3% OFF)
+                      </button>
+                    </div>
+                  </div>
 
                   {/* Transparent Price Breakdown */}
                   <div className="rounded-2xl border border-slate-200 bg-white p-4 space-y-2.5">
@@ -379,12 +827,20 @@ export const CartCheckoutDrawer: React.FC<CartCheckoutDrawerProps> = ({
                     </div>
                     <div className="flex justify-between text-sm text-emerald-700">
                       <span>
-                        App Exclusive Discount ({summary.avgDiscountPercent}% OFF · 4%–8% Tier)
+                        App Exclusive Discount ({summary.avgDiscountPercent}% OFF)
                       </span>
                       <span className="font-semibold tabular-nums">
                         -{formatINR(summary.appDiscountTotal)}
                       </span>
                     </div>
+                    {summary.extraWrongDefectedDiscount > 0 && (
+                      <div className="flex justify-between text-sm text-emerald-700 font-bold">
+                        <span>Wrong/Defected Return Extra 3% OFF</span>
+                        <span className="tabular-nums">
+                          -{formatINR(summary.extraWrongDefectedDiscount)}
+                        </span>
+                      </div>
+                    )}
                     <div className="flex justify-between text-sm text-slate-600">
                       <span>Delivery Charges</span>
                       <span className="font-semibold text-emerald-700">FREE</span>
@@ -403,156 +859,234 @@ export const CartCheckoutDrawer: React.FC<CartCheckoutDrawerProps> = ({
             </>
           )}
 
+          {/* STEP: CHECKOUT (Existing Customer Tick Select vs First-Time Landmark/Block/District Form) */}
           {step === 'checkout' && (
             <form id="checkout-form" onSubmit={handleProceedOrder} className="space-y-5">
-              {/* Saved Address Quick Fill */}
+              {/* Existing Customer: Saved Address Tick / Select */}
               {profile.addresses.length > 0 && (
-                <div className="space-y-2">
-                  <p className="text-xs font-bold text-navy-900 flex items-center gap-1.5">
-                    <MapPin className="w-3.5 h-3.5 text-orange-500" />
-                    <span>Saved Delivery Addresses</span>
-                  </p>
-                  <div className="grid grid-cols-1 gap-2">
-                    {profile.addresses.map((addr) => (
-                      <button
-                        key={addr.id}
-                        type="button"
-                        onClick={() => applySavedAddress(addr)}
-                        className="text-left p-3 rounded-xl border border-slate-200 hover:border-orange-400 bg-slate-50/70 transition-colors cursor-pointer"
-                      >
-                        <div className="flex items-center justify-between">
-                          <span className="text-xs font-bold text-navy-900">
-                            {addr.label} · {addr.fullName}
-                          </span>
-                          <span className="text-[11px] font-semibold text-orange-600">
-                            Tap to fill
-                          </span>
-                        </div>
-                        <p className="text-xs text-slate-500 mt-0.5 line-clamp-1">
-                          {addr.street}, {addr.city} - {addr.pincode}
-                        </p>
-                      </button>
-                    ))}
+                <div className="space-y-2.5">
+                  <div className="flex items-center justify-between gap-2">
+                    <p className="text-xs font-extrabold text-navy-900 flex items-center gap-1.5">
+                      <MapPin className="w-4 h-4 text-orange-500" />
+                      <span>Select Delivery Address (Tick Karein)</span>
+                    </p>
+                    <button
+                      type="button"
+                      onClick={() => setUseNewAddressForm((v) => !v)}
+                      className="text-[11px] font-bold text-orange-600 hover:underline cursor-pointer"
+                    >
+                      {useNewAddressForm
+                        ? 'Use Saved Address'
+                        : '+ Add New Address'}
+                    </button>
                   </div>
+
+                  {!useNewAddressForm && (
+                    <div className="space-y-2">
+                      {profile.addresses.map((addr) => {
+                        const ticked = selectedAddressId === addr.id;
+                        return (
+                          <button
+                            key={addr.id}
+                            type="button"
+                            onClick={() => {
+                              setSelectedAddressId(addr.id);
+                              setUseNewAddressForm(false);
+                              setFormError('');
+                            }}
+                            className={`w-full text-left p-3.5 rounded-2xl border-2 transition-all cursor-pointer flex items-start gap-3 ${
+                              ticked
+                                ? 'border-emerald-600 bg-emerald-50/70 shadow-xs'
+                                : 'border-slate-200 bg-white hover:border-orange-300'
+                            }`}
+                          >
+                            <div
+                              className={`w-5 h-5 rounded-md border-2 flex items-center justify-center shrink-0 mt-0.5 ${
+                                ticked
+                                  ? 'border-emerald-600 bg-emerald-600 text-white'
+                                  : 'border-slate-300 bg-white'
+                              }`}
+                            >
+                              {ticked && <Check className="w-3.5 h-3.5" />}
+                            </div>
+                            <div className="min-w-0 flex-1">
+                              <div className="flex items-center justify-between gap-2">
+                                <span className="text-xs font-extrabold text-navy-900">
+                                  {addr.label} · {addr.fullName} ({addr.mobile})
+                                </span>
+                                {ticked && (
+                                  <span className="text-[10px] font-extrabold text-emerald-700 flex items-center gap-0.5">
+                                    <CheckCircle2 className="w-3.5 h-3.5" />
+                                    Selected
+                                  </span>
+                                )}
+                              </div>
+                              <p className="text-xs text-slate-600 mt-1 break-words">
+                                {addr.street}
+                                {addr.landmark ? `, Near ${addr.landmark}` : ''}
+                                {addr.block ? `, Block ${addr.block}` : ''}
+                                {addr.district ? `, Dist. ${addr.district}` : ''},{' '}
+                                {addr.city}, {addr.state} - {addr.pincode}
+                              </p>
+                            </div>
+                          </button>
+                        );
+                      })}
+                    </div>
+                  )}
                 </div>
               )}
 
-              {/* Delivery Form */}
-              <div className="space-y-3">
-                <div className="flex items-center justify-between">
-                  <h3 className="text-xs font-bold text-navy-900 uppercase tracking-wide">
-                    Delivery Address
-                  </h3>
-                  <span className="text-[11px] text-slate-400">
-                    Auto-fill city hints below
-                  </span>
-                </div>
+              {/* First-Time Customer OR Add New Address Form */}
+              {(profile.addresses.length === 0 || useNewAddressForm) && (
+                <div className="space-y-3 bg-orange-50/35 border border-orange-200/80 rounded-2xl p-3.5">
+                  <div className="flex items-center justify-between">
+                    <h3 className="text-xs font-extrabold text-navy-900 uppercase tracking-wide">
+                      Full Delivery Address Details
+                    </h3>
+                    <span className="text-[10px] font-bold text-orange-600">
+                      Quick city hints
+                    </span>
+                  </div>
 
-                {/* Quick City Auto-Fill Suggestions */}
-                <div className="flex items-center gap-1.5 overflow-x-auto no-scrollbar pb-1">
-                  {CITY_HINTS.map((hint) => (
-                    <button
-                      key={hint.city}
-                      type="button"
-                      onClick={() => applyCityHint(hint)}
-                      className="px-2.5 py-1 rounded-lg bg-slate-100 hover:bg-orange-50 text-[11px] font-medium text-slate-700 hover:text-orange-700 whitespace-nowrap shrink-0 transition-colors cursor-pointer"
-                    >
-                      {hint.city} ({hint.pincode})
-                    </button>
-                  ))}
-                </div>
+                  {/* Quick City Auto-Fill Suggestions */}
+                  <div className="flex items-center gap-1.5 overflow-x-auto no-scrollbar pb-1">
+                    {CITY_HINTS.map((hint) => (
+                      <button
+                        key={hint.city}
+                        type="button"
+                        onClick={() => applyCityHint(hint)}
+                        className="px-2.5 py-1 rounded-lg bg-white border border-orange-200 hover:bg-orange-100 text-[11px] font-semibold text-navy-900 whitespace-nowrap shrink-0 transition-colors cursor-pointer"
+                      >
+                        {hint.city} ({hint.pincode})
+                      </button>
+                    ))}
+                  </div>
 
-                <div className="grid grid-cols-1 sm:grid-cols-2 gap-3">
+                  <div className="grid grid-cols-1 sm:grid-cols-2 gap-3">
+                    <div>
+                      <label className="block text-xs font-bold text-slate-700 mb-1">
+                        Full Name *
+                      </label>
+                      <input
+                        type="text"
+                        value={fullName}
+                        onChange={(e) => setFullName(e.target.value)}
+                        placeholder="Recipient Full Name"
+                        className="w-full h-10 px-3 rounded-xl border border-slate-200 bg-white text-sm focus:border-orange-500 focus:outline-none"
+                      />
+                    </div>
+                    <div>
+                      <label className="block text-xs font-bold text-slate-700 mb-1">
+                        Mobile Number *
+                      </label>
+                      <input
+                        type="tel"
+                        maxLength={10}
+                        value={mobile}
+                        onChange={(e) => setMobile(e.target.value.replace(/\D/g, ''))}
+                        placeholder="10-digit mobile"
+                        className="w-full h-10 px-3 rounded-xl border border-slate-200 bg-white text-sm tabular-nums focus:border-orange-500 focus:outline-none"
+                      />
+                    </div>
+                  </div>
+
                   <div>
-                    <label className="block text-xs font-semibold text-slate-700 mb-1">
-                      Full Name
+                    <label className="block text-xs font-bold text-slate-700 mb-1">
+                      House No. / Village / Mohalla &amp; Street *
                     </label>
                     <input
                       type="text"
-                      value={fullName}
-                      onChange={(e) => setFullName(e.target.value)}
-                      placeholder="e.g. Priya Verma"
-                      list="homeshop-name-hints"
-                      className="w-full h-11 px-3 rounded-xl border border-slate-200 text-sm focus:border-orange-500 focus:outline-none"
-                    />
-                    <datalist id="homeshop-name-hints">
-                      {profile.fullName && <option value={profile.fullName} />}
-                    </datalist>
-                  </div>
-                  <div>
-                    <label className="block text-xs font-semibold text-slate-700 mb-1">
-                      Mobile Number
-                    </label>
-                    <input
-                      type="tel"
-                      maxLength={10}
-                      value={mobile}
-                      onChange={(e) => setMobile(e.target.value.replace(/\D/g, ''))}
-                      placeholder="10-digit mobile"
-                      className="w-full h-11 px-3 rounded-xl border border-slate-200 text-sm tabular-nums focus:border-orange-500 focus:outline-none"
+                      value={street}
+                      onChange={(e) => setStreet(e.target.value)}
+                      placeholder="e.g. House 14, Ward 5, Main Road"
+                      className="w-full h-10 px-3 rounded-xl border border-slate-200 bg-white text-sm focus:border-orange-500 focus:outline-none"
                     />
                   </div>
-                </div>
 
-                <div>
-                  <label className="block text-xs font-semibold text-slate-700 mb-1">
-                    House No., Building & Street
-                  </label>
-                  <input
-                    type="text"
-                    value={street}
-                    onChange={(e) => setStreet(e.target.value)}
-                    placeholder="Flat 402, Emerald Residency, MG Road"
-                    className="w-full h-11 px-3 rounded-xl border border-slate-200 text-sm focus:border-orange-500 focus:outline-none"
-                  />
-                </div>
+                  <div className="grid grid-cols-1 sm:grid-cols-2 gap-3">
+                    <div>
+                      <label className="block text-xs font-bold text-slate-700 mb-1">
+                        Landmark / Near *
+                      </label>
+                      <input
+                        type="text"
+                        value={landmark}
+                        onChange={(e) => setLandmark(e.target.value)}
+                        placeholder="e.g. Near Shiv Mandir / School"
+                        className="w-full h-10 px-3 rounded-xl border border-slate-200 bg-white text-sm focus:border-orange-500 focus:outline-none"
+                      />
+                    </div>
+                    <div>
+                      <label className="block text-xs font-bold text-slate-700 mb-1">
+                        Block / Tehsil *
+                      </label>
+                      <input
+                        type="text"
+                        value={block}
+                        onChange={(e) => setBlock(e.target.value)}
+                        placeholder="e.g. Sadar Block"
+                        className="w-full h-10 px-3 rounded-xl border border-slate-200 bg-white text-sm focus:border-orange-500 focus:outline-none"
+                      />
+                    </div>
+                  </div>
 
-                <div className="grid grid-cols-3 gap-2.5">
-                  <div>
-                    <label className="block text-xs font-semibold text-slate-700 mb-1">
-                      City
-                    </label>
-                    <input
-                      type="text"
-                      value={city}
-                      onChange={(e) => setCity(e.target.value)}
-                      placeholder="City"
-                      list="homeshop-city-hints"
-                      className="w-full h-11 px-3 rounded-xl border border-slate-200 text-sm focus:border-orange-500 focus:outline-none"
-                    />
-                    <datalist id="homeshop-city-hints">
-                      {CITY_HINTS.map((c) => (
-                        <option key={c.city} value={c.city} />
-                      ))}
-                    </datalist>
+                  <div className="grid grid-cols-2 gap-2.5">
+                    <div>
+                      <label className="block text-xs font-bold text-slate-700 mb-1">
+                        District *
+                      </label>
+                      <input
+                        type="text"
+                        value={district}
+                        onChange={(e) => setDistrict(e.target.value)}
+                        placeholder="District name"
+                        className="w-full h-10 px-3 rounded-xl border border-slate-200 bg-white text-sm focus:border-orange-500 focus:outline-none"
+                      />
+                    </div>
+                    <div>
+                      <label className="block text-xs font-bold text-slate-700 mb-1">
+                        City / Town *
+                      </label>
+                      <input
+                        type="text"
+                        value={city}
+                        onChange={(e) => setCity(e.target.value)}
+                        placeholder="City / Town"
+                        className="w-full h-10 px-3 rounded-xl border border-slate-200 bg-white text-sm focus:border-orange-500 focus:outline-none"
+                      />
+                    </div>
                   </div>
-                  <div>
-                    <label className="block text-xs font-semibold text-slate-700 mb-1">
-                      State
-                    </label>
-                    <input
-                      type="text"
-                      value={stateName}
-                      onChange={(e) => setStateName(e.target.value)}
-                      placeholder="State"
-                      className="w-full h-11 px-3 rounded-xl border border-slate-200 text-sm focus:border-orange-500 focus:outline-none"
-                    />
-                  </div>
-                  <div>
-                    <label className="block text-xs font-semibold text-slate-700 mb-1">
-                      Pincode
-                    </label>
-                    <input
-                      type="text"
-                      maxLength={6}
-                      value={pincode}
-                      onChange={(e) => setPincode(e.target.value.replace(/\D/g, ''))}
-                      placeholder="6-digit"
-                      className="w-full h-11 px-3 rounded-xl border border-slate-200 text-sm tabular-nums focus:border-orange-500 focus:outline-none"
-                    />
+
+                  <div className="grid grid-cols-2 gap-2.5">
+                    <div>
+                      <label className="block text-xs font-bold text-slate-700 mb-1">
+                        State *
+                      </label>
+                      <input
+                        type="text"
+                        value={stateName}
+                        onChange={(e) => setStateName(e.target.value)}
+                        placeholder="State"
+                        className="w-full h-10 px-3 rounded-xl border border-slate-200 bg-white text-sm focus:border-orange-500 focus:outline-none"
+                      />
+                    </div>
+                    <div>
+                      <label className="block text-xs font-bold text-slate-700 mb-1">
+                        PIN Code *
+                      </label>
+                      <input
+                        type="text"
+                        maxLength={6}
+                        value={pincode}
+                        onChange={(e) => setPincode(e.target.value.replace(/\D/g, ''))}
+                        placeholder="6-digit PIN"
+                        className="w-full h-10 px-3 rounded-xl border border-slate-200 bg-white text-sm tabular-nums focus:border-orange-500 focus:outline-none"
+                      />
+                    </div>
                   </div>
                 </div>
-              </div>
+              )}
 
               {/* Payment Method */}
               <div className="space-y-2.5">
@@ -604,12 +1138,12 @@ export const CartCheckoutDrawer: React.FC<CartCheckoutDrawerProps> = ({
                   <div className="flex-1">
                     <div className="flex items-center justify-between">
                       <span className="text-sm font-bold text-navy-900">
-                        Online Payment (Razorpay / UPI Sandbox)
+                        Online Payment (UPI / Razorpay)
                       </span>
                       <CreditCard className="w-4 h-4 text-navy-800" />
                     </div>
                     <p className="text-xs text-slate-500 mt-0.5">
-                      Pay securely via UPI, Cards, or Netbanking in Sandbox Demo Mode.
+                      Pay securely via UPI, Cards, or Netbanking.
                     </p>
                   </div>
                 </label>
@@ -623,11 +1157,12 @@ export const CartCheckoutDrawer: React.FC<CartCheckoutDrawerProps> = ({
             </form>
           )}
 
+          {/* STEP: RAZORPAY / UPI */}
           {step === 'razorpay' && (
             <div className="space-y-5">
               <div className="rounded-2xl bg-navy-900 text-white p-5 space-y-2">
                 <div className="flex items-center justify-between text-xs text-orange-200">
-                  <span className="font-semibold">Razorpay Sandbox Demo</span>
+                  <span className="font-semibold">Instant UPI Checkout</span>
                   <ShieldCheck className="w-4 h-4" />
                 </div>
                 <p className="text-2xl font-extrabold tabular-nums">
@@ -641,11 +1176,8 @@ export const CartCheckoutDrawer: React.FC<CartCheckoutDrawerProps> = ({
               <div className="p-4 rounded-2xl border border-slate-200 space-y-3">
                 <div className="flex items-center gap-2 text-sm font-bold text-navy-900">
                   <Smartphone className="w-4 h-4 text-orange-500" />
-                  <span>Instant UPI Demo Verification</span>
+                  <span>Enter UPI ID to Confirm Order</span>
                 </div>
-                <label className="block text-xs font-semibold text-slate-600">
-                  UPI ID
-                </label>
                 <input
                   type="text"
                   value={sandboxUpi}
@@ -655,7 +1187,7 @@ export const CartCheckoutDrawer: React.FC<CartCheckoutDrawerProps> = ({
                 />
                 {profile.upi && (
                   <p className="text-xs text-emerald-700 font-medium">
-                    Linked Profile UPI available: {maskUpiId(profile.upi.upiId)}
+                    Linked Profile UPI: {maskUpiId(profile.upi.upiId)}
                   </p>
                 )}
 
@@ -667,89 +1199,39 @@ export const CartCheckoutDrawer: React.FC<CartCheckoutDrawerProps> = ({
                   type="button"
                   disabled={processingPayment}
                   onClick={handleSimulateRazorpay}
-                  className="w-full h-12 rounded-xl bg-orange-500 hover:bg-orange-600 text-white text-sm font-bold transition-colors flex items-center justify-center gap-2 cursor-pointer disabled:opacity-60"
+                  className="w-full h-12 rounded-xl bg-gradient-to-r from-orange-500 to-rose-500 hover:brightness-110 text-white text-sm font-extrabold transition-all flex items-center justify-center gap-2 cursor-pointer disabled:opacity-60 shadow-md"
                 >
                   {processingPayment
-                    ? 'Verifying Sandbox Payment...'
-                    : `Pay ${formatINR(summary.finalPayable)} Now`}
-                </button>
-              </div>
-            </div>
-          )}
-
-          {step === 'success' && confirmedOrder && (
-            <div className="py-6 space-y-5 text-center">
-              <div className="w-16 h-16 rounded-2xl bg-emerald-50 text-emerald-600 flex items-center justify-center mx-auto">
-                <CheckCircle2 className="w-9 h-9" />
-              </div>
-
-              <div className="space-y-1">
-                <p className="text-xs font-bold text-orange-600 uppercase tracking-wide">
-                  Thank You for Ordering
-                </p>
-                <h3 className="text-2xl font-extrabold text-navy-900">
-                  Order #{confirmedOrder.id}
-                </h3>
-                <p className="text-sm text-slate-500">
-                  Confirmed via{' '}
-                  {confirmedOrder.payment_method === 'COD'
-                    ? 'Cash on Delivery'
-                    : `Online UPI (${confirmedOrder.payment_reference})`}
-                </p>
-              </div>
-
-              <div className="text-left rounded-2xl border border-slate-200 bg-slate-50 p-4 space-y-2 text-xs">
-                <div className="flex justify-between">
-                  <span className="text-slate-500">Total Paid / Payable</span>
-                  <span className="font-bold text-navy-900 tabular-nums">
-                    {formatINR(confirmedOrder.final_paid_amount)}
-                  </span>
-                </div>
-                <div className="flex justify-between">
-                  <span className="text-slate-500">App Discount Saved</span>
-                  <span className="font-bold text-emerald-700 tabular-nums">
-                    {formatINR(confirmedOrder.app_discount_amount)} ({confirmedOrder.app_discount_percent_avg}% OFF)
-                  </span>
-                </div>
-                <div className="flex justify-between">
-                  <span className="text-slate-500">Delivering To</span>
-                  <span className="font-semibold text-navy-900 text-right">
-                    {confirmedOrder.delivery_address.city},{' '}
-                    {confirmedOrder.delivery_address.pincode}
-                  </span>
-                </div>
-              </div>
-
-              <div className="grid grid-cols-2 gap-3 pt-2">
-                <button
-                  type="button"
-                  onClick={resetAndClose}
-                  className="h-11 rounded-xl border border-slate-200 text-navy-900 text-xs font-semibold hover:bg-slate-50 cursor-pointer"
-                >
-                  Continue Shopping
-                </button>
-                <button
-                  type="button"
-                  onClick={() => {
-                    resetAndClose();
-                    onViewOrders();
-                  }}
-                  className="h-11 rounded-xl bg-navy-900 hover:bg-orange-500 text-white text-xs font-semibold transition-colors cursor-pointer"
-                >
-                  Track Order
+                    ? 'Confirming Order...'
+                    : `Confirm Order & Pay ${formatINR(summary.finalPayable)}`}
                 </button>
               </div>
             </div>
           )}
         </div>
 
-        {/* Sticky Footer CTA */}
+        {/* Sticky Footer CTAs */}
+        {step === 'options' && activeBuyNowProduct && (
+          <div className="p-4 sm:p-5 border-t border-orange-100 bg-white space-y-2">
+            <button
+              type="button"
+              onClick={handleConfirmOptions}
+              className="w-full h-12 rounded-2xl bg-gradient-to-r from-orange-500 via-rose-500 to-navy-900 hover:brightness-110 text-white font-extrabold text-sm shadow-lg transition-all cursor-pointer"
+            >
+              Continue to Delivery Address · {formatINR(summary.finalPayable)}
+            </button>
+          </div>
+        )}
+
         {step === 'cart' && summary.lineItems.length > 0 && (
           <div className="p-5 border-t border-slate-200 bg-white space-y-2.5">
             <div className="flex items-center justify-between text-xs text-emerald-700 font-semibold">
               <span className="flex items-center gap-1">
                 <Sparkles className="w-3.5 h-3.5" />
-                You save {formatINR(summary.appDiscountTotal)} ({summary.avgDiscountPercent}% App Discount)
+                Total Saved{' '}
+                {formatINR(
+                  summary.appDiscountTotal + summary.extraWrongDefectedDiscount
+                )}
               </span>
               <span className="tabular-nums font-bold text-navy-900 text-sm">
                 {formatINR(summary.finalPayable)}
@@ -757,7 +1239,10 @@ export const CartCheckoutDrawer: React.FC<CartCheckoutDrawerProps> = ({
             </div>
             <button
               type="button"
-              onClick={() => setStep('checkout')}
+              onClick={() => {
+                setActiveProductId(null);
+                setStep('checkout');
+              }}
               className="w-full h-12 rounded-xl bg-orange-500 hover:bg-orange-600 text-white font-bold text-sm shadow-sm transition-colors cursor-pointer"
             >
               Proceed to Checkout
@@ -766,15 +1251,15 @@ export const CartCheckoutDrawer: React.FC<CartCheckoutDrawerProps> = ({
         )}
 
         {step === 'checkout' && (
-          <div className="p-5 border-t border-slate-200 bg-white">
+          <div className="p-5 border-t border-orange-100 bg-white">
             <button
               type="submit"
               form="checkout-form"
-              className="w-full h-12 rounded-xl bg-navy-900 hover:bg-orange-500 text-white font-bold text-sm shadow-sm transition-colors cursor-pointer"
+              className="w-full h-12 rounded-2xl bg-gradient-to-r from-emerald-600 via-teal-600 to-navy-900 hover:brightness-110 text-white font-extrabold text-sm shadow-lg transition-all cursor-pointer"
             >
               {paymentMethod === 'COD'
-                ? `Place COD Order · ${formatINR(summary.finalPayable)}`
-                : `Continue to Razorpay / UPI · ${formatINR(summary.finalPayable)}`}
+                ? `Confirm Order (COD) · ${formatINR(summary.finalPayable)}`
+                : `Continue to Confirm Order · ${formatINR(summary.finalPayable)}`}
             </button>
           </div>
         )}

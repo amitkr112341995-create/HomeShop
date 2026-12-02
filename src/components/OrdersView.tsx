@@ -209,7 +209,10 @@ export const OrdersView: React.FC<OrdersViewProps> = ({
                       <span className="font-semibold text-orange-600">
                         {item.category}
                       </span>{' '}
-                      · Qty {item.quantity} · {item.app_discount_percent}% OFF
+                      · Qty {item.quantity}
+                      {item.selectedSize ? ` · Size: ${item.selectedSize}` : ''}
+                      {item.selectedColor ? ` · ${item.selectedColor}` : ''} ·{' '}
+                      {item.app_discount_percent}% OFF
                     </p>
                   </div>
                 </div>
@@ -228,18 +231,35 @@ export const OrdersView: React.FC<OrdersViewProps> = ({
                   {order.delivery_address.fullName} ({order.delivery_address.mobile})
                 </p>
                 <p className="text-slate-600 mt-0.5 break-words">
-                  {order.delivery_address.street}, {order.delivery_address.city},{' '}
+                  {order.delivery_address.street}
+                  {order.delivery_address.landmark
+                    ? `, Near ${order.delivery_address.landmark}`
+                    : ''}
+                  {order.delivery_address.block
+                    ? `, Block ${order.delivery_address.block}`
+                    : ''}
+                  {order.delivery_address.district
+                    ? `, Dist. ${order.delivery_address.district}`
+                    : ''}
+                  , {order.delivery_address.city},{' '}
                   {order.delivery_address.state} -{' '}
                   {order.delivery_address.pincode}
                 </p>
               </div>
             </div>
-            <div className="pt-1.5 border-t border-slate-200 flex items-center justify-between text-emerald-700 font-semibold">
+            <div className="pt-1.5 border-t border-slate-200 flex flex-wrap items-center justify-between gap-1.5 text-emerald-700 font-semibold">
               <span className="flex items-center gap-1">
-                <Truck className="w-3.5 h-3.5 shrink-0" /> Free Delivery
+                <Truck className="w-3.5 h-3.5 shrink-0" />
+                {order.return_policy === 'WRONG_DEFECTED_ONLY'
+                  ? 'Wrong/Defected Only (-3% Extra)'
+                  : 'All Issue Easy Return'}
               </span>
               <span className="tabular-nums">
-                Saved {formatINR(order.app_discount_amount)}
+                Saved{' '}
+                {formatINR(
+                  order.app_discount_amount +
+                    (order.extra_policy_discount_amount || 0)
+                )}
               </span>
             </div>
           </div>

@@ -1,7 +1,11 @@
 import { useEffect, useMemo, useState } from 'react';
 import { AdminLoginModal } from './components/AdminLoginModal';
 import { AdminPanel } from './components/AdminPanel';
-import { CartCheckoutDrawer } from './components/CartCheckoutDrawer';
+import {
+  BuyNowRequest,
+  CartCheckoutDrawer,
+} from './components/CartCheckoutDrawer';
+import { FireworksCongratulationModal } from './components/FireworksCongratulationModal';
 import { Header } from './components/Header';
 import { HindiPromoPopup } from './components/HindiPromoPopup';
 import { OrdersView } from './components/OrdersView';
@@ -9,10 +13,12 @@ import { PartnerPortal } from './components/PartnerPortal';
 import { OfflineIndicator } from './components/PWAInstallBanner';
 import { ProfileView } from './components/ProfileView';
 import { Storefront } from './components/Storefront';
+import { UserLoginScreen } from './components/UserLoginScreen';
 import {
   AdminSettings,
   AppView,
   CartItem,
+  DeliveryAddress,
   Order,
   OrderStatus,
   PartnerAccount,
@@ -22,6 +28,9 @@ import {
 import { storage } from './utils/storage';
 
 export default function App() {
+  const [isUserLoggedIn, setIsUserLoggedIn] = useState<boolean>(() =>
+    storage.loadUserAuth()
+  );
   const [activeView, setActiveView] = useState<AppView>('store');
   const [products, setProducts] = useState<Product[]>(() => storage.loadProducts());
   const [cart, setCart] = useState<CartItem[]>(() => storage.loadCart());
@@ -47,9 +56,17 @@ export default function App() {
   );
 
   const [isCartOpen, setIsCartOpen] = useState(false);
+  const [buyNowRequest, setBuyNowRequest] = useState<BuyNowRequest | null>(
+    null
+  );
+  const [celebratedOrder, setCelebratedOrder] = useState<Order | null>(null);
   const [isAdminLoginOpen, setIsAdminLoginOpen] = useState(false);
 
   // Sync changes to localStorage
+  useEffect(() => {
+    storage.saveUserAuth(isUserLoggedIn);
+  }, [isUserLoggedIn]);
+
   useEffect(() => {
     storage.saveProducts(products);
   }, [products]);
@@ -91,6 +108,17 @@ export default function App() {
     [cart]
   );
 
+  const handleUserLoginComplete = (updatedProfile: UserProfile) => {
+    setProfile(updatedProfile);
+    setIsUserLoggedIn(true);
+    setActiveView('store');
+  };
+
+  const handleUserLogout = () => {
+    setIsUserLoggedIn(false);
+    setActiveView('store');
+  };
+
   const handleToggleWishlist = (productId: string) => {
     setWishlistIds((prev) =>
       prev.includes(productId)
@@ -99,23 +127,71 @@ export default function App() {
     );
   };
 
-  const handleAddToCart = (productId: string, quantity = 1) => {
+  const handleAddToCart = (
+    productId: string,
+    quantity = 1,
+    selectedSize?: string,
+    selectedColor?: string
+  ) => {
     setCart((prev) => {
       const existing = prev.find((i) => i.productId === productId);
       if (existing) {
         return prev.map((i) =>
           i.productId === productId
-            ? { ...i, quantity: i.quantity + quantity }
+            ? {
+                ...i,
+                quantity: i.quantity + quantity,
+                selectedSize: selectedSize || i.selectedSize,
+                selectedColor: selectedColor || i.selectedColor,
+              }
             : i
         );
       }
-      return [...prev, { productId, quantity }];
+      return [...prev, { productId, quantity, selectedSize, selectedColor }];
     });
   };
 
-  const handleBuyNow = (productId: string, quantity = 1) => {
-    handleAddToCart(productId, quantity);
+  const handleBuyNow = (
+    productId: string,
+    quantity = 1,
+    selectedSize?: string,
+    selectedColor?: string
+  ) => {
+    setCart((prev) => {
+      const existing = prev.find((i) => i.productId === productId);
+      if (existing) {
+        return prev.map((i) =>
+          i.productId === productId
+            ? {
+                ...i,
+                quantity: Math.max(quantity, i.quantity),
+                selectedSize: selectedSize || i.selectedSize,
+                selectedColor: selectedColor || i.selectedColor,
+              }
+            : i
+        );
+      }
+      return [...prev, { productId, quantity, selectedSize, selectedColor }];
+    });
+    setBuyNowRequest({
+      productId,
+      quantity,
+      selectedSize,
+      selectedColor,
+      nonce: Date.now(),
+    });
     setIsCartOpen(true);
+  };
+
+  const handleUpdateCartItem = (
+    productId: string,
+    patch: Partial<CartItem>
+  ) => {
+    setCart((prev) =>
+      prev.map((item) =>
+        item.productId === productId ? { ...item, ...patch } : item
+      )
+    );
   };
 
   const handleUpdateCartQty = (productId: string, qty: number) => {
@@ -132,7 +208,7 @@ export default function App() {
     setCart((prev) => prev.filter((i) => i.productId !== productId));
   };
 
-  const handlePlaceOrder = (order: Order) => {
+  const handlePlaceOrder = (order: Order, savedNewAddress?: DeliveryAddress) => {
     const orderWithReseller: Order = {
       ...order,
       reseller_id: adminSettings.resellerId,
@@ -148,13 +224,23 @@ export default function App() {
         };
       })
     );
+    if (savedNewAddress) {
+      setProfile((prev) => ({
+        ...prev,
+        addresses: [savedNewAddress, ...prev.addresses],
+      }));
+    }
     setCart([]);
+    setBuyNowRequest(null);
+    setCelebratedOrder(orderWithReseller);
   };
 
   const handleSyncLatestItems = () => {
     const freshProducts = storage.loadProducts();
+    const freshOrders = storage.loadOrders();
     const freshSettings = storage.loadAdminSettings();
     setProducts(freshProducts);
+    setOrders(freshOrders);
     setAdminSettings(freshSettings);
   };
 
@@ -224,8 +310,18 @@ export default function App() {
     }
   };
 
+  // Show Login-First Screen with Profile Picture before Storefront Products
+  if (!isUserLoggedIn) {
+    return (
+      <UserLoginScreen
+        initialProfile={profile}
+        onLoginComplete={handleUserLoginComplete}
+      />
+    );
+  }
+
   return (
-    <div className="min-h-screen w-full max-w-[100vw] overflow-x-clip flex flex-col bg-slate-50 text-slate-900">
+    <div className="min-h-screen w-full max-w-[100vw] overflow-x-clip flex flex-col text-slate-900">
       <Header
         activeView={activeView}
         onNavigate={(view) => {
@@ -236,14 +332,19 @@ export default function App() {
           setActiveView(view);
         }}
         cartCount={cartCount}
+        orderCount={orders.length}
         wishlistCount={wishlistIds.length}
-        onOpenCart={() => setIsCartOpen(true)}
+        onOpenCart={() => {
+          setBuyNowRequest(null);
+          setIsCartOpen(true);
+        }}
         onOpenAdmin={handleOpenAdmin}
+        onSyncAll={handleSyncLatestItems}
         isAdminAuthed={isAdminAuthed}
         profile={profile}
       />
 
-      <main className="flex-1 w-full max-w-7xl mx-auto px-2 sm:px-5 pt-16 sm:pt-18 min-w-0">
+      <main className="flex-1 w-full max-w-7xl mx-auto px-2 sm:px-5 pt-20 sm:pt-24 min-w-0">
         {activeView === 'store' && (
           <Storefront
             products={products}
@@ -253,6 +354,8 @@ export default function App() {
             onAddToCart={handleAddToCart}
             onBuyNow={handleBuyNow}
             onSyncLatestItems={handleSyncLatestItems}
+            onOpenAdmin={handleOpenAdmin}
+            onOpenPartners={() => setActiveView('partners')}
           />
         )}
 
@@ -267,6 +370,8 @@ export default function App() {
             onSyncLatestItems={handleSyncLatestItems}
             wishlistOnly
             onBackToStore={() => setActiveView('store')}
+            onOpenAdmin={handleOpenAdmin}
+            onOpenPartners={() => setActiveView('partners')}
           />
         )}
 
@@ -285,6 +390,7 @@ export default function App() {
             resellerStoreName={adminSettings.resellerStoreName}
             orderCount={orders.length}
             onViewOrders={() => setActiveView('orders')}
+            onLogout={handleUserLogout}
           />
         )}
 
@@ -323,7 +429,7 @@ export default function App() {
         )}
       </main>
 
-      <footer className="hidden lg:block border-t border-slate-200 bg-white mt-auto">
+      <footer className="hidden lg:block border-t border-orange-200/70 bg-white/90 mt-auto">
         <div className="max-w-7xl mx-auto px-6 py-6 flex flex-col sm:flex-row items-center justify-between gap-4 text-xs text-slate-500">
           <div className="flex items-center gap-2.5">
             <img
@@ -370,15 +476,26 @@ export default function App() {
 
       <CartCheckoutDrawer
         isOpen={isCartOpen}
-        onClose={() => setIsCartOpen(false)}
+        onClose={() => {
+          setIsCartOpen(false);
+          setBuyNowRequest(null);
+        }}
         cart={cart}
         products={products}
         markupPercent={adminSettings.markupPercent}
         profile={profile}
+        buyNowRequest={buyNowRequest}
         onUpdateQty={handleUpdateCartQty}
+        onUpdateCartItem={handleUpdateCartItem}
         onRemoveItem={handleRemoveCartItem}
         onPlaceOrder={handlePlaceOrder}
         onViewOrders={() => setActiveView('orders')}
+      />
+
+      <FireworksCongratulationModal
+        order={celebratedOrder}
+        onClose={() => setCelebratedOrder(null)}
+        onTrackOrder={() => setActiveView('orders')}
       />
 
       <AdminLoginModal

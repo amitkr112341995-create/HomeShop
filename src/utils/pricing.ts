@@ -1,4 +1,4 @@
-import { CartItem, Product } from '../types';
+import { CartItem, Product, ReturnPolicyType } from '../types';
 
 export function formatINR(amount: number): string {
   return new Intl.NumberFormat('en-IN', {
@@ -57,11 +57,12 @@ export function getCustomerProductPricing(
 export function calculateCartSummary(
   cart: CartItem[],
   products: Product[],
-  markupPercent = 15
+  markupPercent = 15,
+  overrideReturnPolicy?: ReturnPolicyType
 ) {
   let listingTotal = 0;
   let appDiscountTotal = 0;
-  let finalPayable = 0;
+  let afterAppDiscountTotal = 0;
   let supplierCostTotal = 0;
   let totalItems = 0;
 
@@ -79,7 +80,7 @@ export function calculateCartSummary(
 
       listingTotal += lineListing;
       appDiscountTotal += lineDiscount;
-      finalPayable += lineFinal;
+      afterAppDiscountTotal += lineFinal;
       supplierCostTotal += lineSupplierCost;
       totalItems += qty;
 
@@ -94,6 +95,21 @@ export function calculateCartSummary(
     })
     .filter((x): x is NonNullable<typeof x> => x !== null);
 
+  const effectivePolicy: ReturnPolicyType =
+    overrideReturnPolicy ||
+    cart.find((c) => c.returnPolicy)?.returnPolicy ||
+    'ALL_ISSUE_EASY';
+
+  const extraWrongDefectedDiscount =
+    effectivePolicy === 'WRONG_DEFECTED_ONLY' && afterAppDiscountTotal > 0
+      ? Math.max(1, Math.round(afterAppDiscountTotal * 0.03))
+      : 0;
+
+  const finalPayable = Math.max(
+    0,
+    afterAppDiscountTotal - extraWrongDefectedDiscount
+  );
+
   const avgDiscountPercent =
     listingTotal > 0
       ? Math.min(8, Math.max(4, Math.round((appDiscountTotal / listingTotal) * 100)))
@@ -104,6 +120,8 @@ export function calculateCartSummary(
     totalItems,
     listingTotal,
     appDiscountTotal,
+    extraWrongDefectedDiscount,
+    returnPolicy: effectivePolicy,
     avgDiscountPercent,
     deliveryFee: 0,
     finalPayable,

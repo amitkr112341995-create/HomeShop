@@ -76,6 +76,10 @@ export interface Product {
   title: string;
   category: Exclude<ProductCategory, 'All'>;
   image_url: string;
+  images?: string[];
+  sizes?: string[];
+  colors?: string[];
+  prose?: string;
   supplier_base_price: number;
   product_link: string;
   stock_quantity: number;
@@ -86,11 +90,17 @@ export interface Product {
   seller_id?: string;
   seller_role?: 'admin' | 'reseller' | 'manufacturer';
   seller_name?: string;
+  ai_generated_images?: boolean;
 }
+
+export type ReturnPolicyType = 'ALL_ISSUE_EASY' | 'WRONG_DEFECTED_ONLY';
 
 export interface CartItem {
   productId: string;
   quantity: number;
+  selectedSize?: string;
+  selectedColor?: string;
+  returnPolicy?: ReturnPolicyType;
 }
 
 export type OrderStatus =
@@ -114,6 +124,9 @@ export interface OrderItemSnapshot {
   category: Exclude<ProductCategory, 'All'>;
   image_url: string;
   quantity: number;
+  selectedSize?: string;
+  selectedColor?: string;
+  returnPolicy?: ReturnPolicyType;
   listing_price: number;
   app_discount_percent: number;
   final_unit_price: number;
@@ -127,6 +140,9 @@ export interface DeliveryAddress {
   fullName: string;
   mobile: string;
   street: string;
+  landmark?: string;
+  block?: string;
+  district?: string;
   city: string;
   state: string;
   pincode: string;
@@ -146,6 +162,8 @@ export interface Order {
   listing_total: number;
   app_discount_amount: number;
   app_discount_percent_avg: number;
+  extra_policy_discount_amount?: number;
+  return_policy?: ReturnPolicyType;
   final_paid_amount: number;
   supplier_base_cost_total: number;
   net_profit: number;

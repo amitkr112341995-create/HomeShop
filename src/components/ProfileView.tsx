@@ -5,6 +5,7 @@ import {
   Check,
   CheckCircle2,
   Copy,
+  LogOut,
   MapPin,
   Package,
   Plus,
@@ -23,6 +24,7 @@ interface ProfileViewProps {
   resellerStoreName: string;
   orderCount: number;
   onViewOrders: () => void;
+  onLogout: () => void;
 }
 
 const BANK_SUGGESTIONS = [
@@ -41,6 +43,7 @@ export const ProfileView: React.FC<ProfileViewProps> = ({
   resellerStoreName,
   orderCount,
   onViewOrders,
+  onLogout,
 }) => {
   const [copiedId, setCopiedId] = useState(false);
   const [fullName, setFullName] = useState(profile.fullName);
@@ -52,6 +55,9 @@ export const ProfileView: React.FC<ProfileViewProps> = ({
   const [showAddrForm, setShowAddrForm] = useState(false);
   const [addrLabel, setAddrLabel] = useState('Home');
   const [addrStreet, setAddrStreet] = useState('');
+  const [addrLandmark, setAddrLandmark] = useState('');
+  const [addrBlock, setAddrBlock] = useState('');
+  const [addrDistrict, setAddrDistrict] = useState('');
   const [addrCity, setAddrCity] = useState('');
   const [addrState, setAddrState] = useState('');
   const [addrPincode, setAddrPincode] = useState('');
@@ -106,6 +112,9 @@ export const ProfileView: React.FC<ProfileViewProps> = ({
       fullName: fullName.trim() || profile.fullName,
       mobile: mobile.trim() || profile.mobile,
       street: addrStreet.trim(),
+      landmark: addrLandmark.trim() || undefined,
+      block: addrBlock.trim() || undefined,
+      district: addrDistrict.trim() || undefined,
       city: addrCity.trim(),
       state: addrState.trim() || 'India',
       pincode: addrPincode.trim(),
@@ -116,6 +125,9 @@ export const ProfileView: React.FC<ProfileViewProps> = ({
       addresses: [...profile.addresses, newAddr],
     });
     setAddrStreet('');
+    setAddrLandmark('');
+    setAddrBlock('');
+    setAddrDistrict('');
     setAddrCity('');
     setAddrState('');
     setAddrPincode('');
@@ -185,24 +197,26 @@ export const ProfileView: React.FC<ProfileViewProps> = ({
   return (
     <div className="space-y-6 pb-24 lg:pb-12">
       {/* Profile Header & Avatar Upload */}
-      <section className="bg-white border border-slate-200 rounded-2xl p-5 sm:p-6 flex flex-col sm:flex-row sm:items-center justify-between gap-5">
+      <section className="bg-gradient-to-r from-white via-orange-50/40 to-pink-50/40 border border-orange-200/80 rounded-2xl p-5 sm:p-6 flex flex-col sm:flex-row sm:items-center justify-between gap-5 shadow-xs">
         <div className="flex items-center gap-4">
           <div className="relative">
-            <div className="w-20 h-20 rounded-full overflow-hidden border-2 border-orange-500 bg-navy-900 text-white flex items-center justify-center">
-              {profile.avatarUrl ? (
-                <img
-                  src={profile.avatarUrl}
-                  alt={profile.fullName}
-                  className="w-full h-full object-cover"
-                />
-              ) : (
-                <User className="w-9 h-9" />
-              )}
+            <div className="w-20 h-20 rounded-full p-0.5 bg-gradient-to-tr from-orange-500 via-rose-500 to-indigo-600 shadow-md">
+              <div className="w-full h-full rounded-full overflow-hidden bg-navy-900 text-white flex items-center justify-center">
+                {profile.avatarUrl ? (
+                  <img
+                    src={profile.avatarUrl}
+                    alt={profile.fullName}
+                    className="w-full h-full object-cover"
+                  />
+                ) : (
+                  <User className="w-9 h-9" />
+                )}
+              </div>
             </div>
             <label
               htmlFor="profile-avatar-upload"
               title="Upload or capture profile photo"
-              className="absolute -bottom-1 -right-1 w-8 h-8 rounded-full bg-orange-500 hover:bg-orange-600 text-white flex items-center justify-center shadow-md cursor-pointer transition-colors"
+              className="absolute -bottom-1 -right-1 w-8 h-8 rounded-full bg-orange-500 hover:bg-orange-600 text-white flex items-center justify-center shadow-md cursor-pointer transition-colors ring-2 ring-white"
             >
               <Camera className="w-4 h-4" />
               <input
@@ -220,7 +234,7 @@ export const ProfileView: React.FC<ProfileViewProps> = ({
             <h1 className="text-xl font-bold text-navy-900">
               My Profile & Refund/Cashback Account
             </h1>
-            <p className="text-sm text-slate-500 mt-0.5">
+            <p className="text-sm text-slate-600 mt-0.5 font-medium">
               {profile.fullName} · {profile.mobile}
             </p>
             {profile.avatarUrl && (
@@ -235,8 +249,8 @@ export const ProfileView: React.FC<ProfileViewProps> = ({
           </div>
         </div>
 
-        <div className="flex flex-wrap items-center gap-3">
-          <div className="text-xs text-slate-600 bg-orange-50/70 border border-orange-200/80 rounded-xl px-4 py-3 space-y-1">
+        <div className="flex flex-wrap items-center gap-2.5">
+          <div className="text-xs text-slate-600 bg-orange-50/90 border border-orange-200 rounded-xl px-4 py-2.5 space-y-1">
             <p className="font-semibold text-navy-900">
               Reseller ID for App ({resellerStoreName})
             </p>
@@ -279,6 +293,15 @@ export const ProfileView: React.FC<ProfileViewProps> = ({
           >
             <Package className="w-4 h-4" />
             <span>Order List ({orderCount})</span>
+          </button>
+
+          <button
+            type="button"
+            onClick={onLogout}
+            className="px-4 py-3 rounded-xl bg-rose-600 hover:bg-rose-700 text-white text-xs font-bold flex items-center gap-1.5 shadow-xs transition-colors cursor-pointer"
+          >
+            <LogOut className="w-4 h-4" />
+            <span>Logout</span>
           </button>
         </div>
       </section>
@@ -390,10 +413,33 @@ export const ProfileView: React.FC<ProfileViewProps> = ({
                   type="text"
                   value={addrStreet}
                   onChange={(e) => setAddrStreet(e.target.value)}
-                  placeholder="House / Street / Landmark"
+                  placeholder="House / Village / Street"
                   className="w-full h-10 px-3 rounded-lg border border-slate-200 bg-white text-xs focus:border-orange-500 focus:outline-none"
                 />
                 <div className="grid grid-cols-2 gap-2.5">
+                  <input
+                    type="text"
+                    value={addrLandmark}
+                    onChange={(e) => setAddrLandmark(e.target.value)}
+                    placeholder="Landmark / Near"
+                    className="h-10 px-3 rounded-lg border border-slate-200 bg-white text-xs focus:border-orange-500 focus:outline-none"
+                  />
+                  <input
+                    type="text"
+                    value={addrBlock}
+                    onChange={(e) => setAddrBlock(e.target.value)}
+                    placeholder="Block / Tehsil"
+                    className="h-10 px-3 rounded-lg border border-slate-200 bg-white text-xs focus:border-orange-500 focus:outline-none"
+                  />
+                </div>
+                <div className="grid grid-cols-3 gap-2">
+                  <input
+                    type="text"
+                    value={addrDistrict}
+                    onChange={(e) => setAddrDistrict(e.target.value)}
+                    placeholder="District"
+                    className="h-10 px-3 rounded-lg border border-slate-200 bg-white text-xs focus:border-orange-500 focus:outline-none"
+                  />
                   <input
                     type="text"
                     value={addrCity}
@@ -431,7 +477,11 @@ export const ProfileView: React.FC<ProfileViewProps> = ({
                         {addr.label} · {addr.fullName}
                       </p>
                       <p className="text-slate-600">
-                        {addr.street}, {addr.city}, {addr.state} - {addr.pincode}
+                        {addr.street}
+                        {addr.landmark ? `, Near ${addr.landmark}` : ''}
+                        {addr.block ? `, Block ${addr.block}` : ''}
+                        {addr.district ? `, Dist. ${addr.district}` : ''},{' '}
+                        {addr.city}, {addr.state} - {addr.pincode}
                       </p>
                     </div>
                   </div>
