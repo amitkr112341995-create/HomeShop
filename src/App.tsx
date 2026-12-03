@@ -1,4 +1,5 @@
-import { useEffect, useMemo, useState } from 'react';
+import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
+import { LogOut, ShieldAlert } from 'lucide-react';
 import { AdminLoginModal } from './components/AdminLoginModal';
 import { AdminPanel } from './components/AdminPanel';
 import {
@@ -66,36 +67,108 @@ export default function App() {
   const [isAdminLoginOpen, setIsAdminLoginOpen] = useState(false);
   const [isReferOpen, setIsReferOpen] = useState(false);
   const [isThanksCardOpen, setIsThanksCardOpen] = useState(false);
-  const [isScrolledCompact, setIsScrolledCompact] = useState(false);
+  const [isExitConfirmOpen, setIsExitConfirmOpen] = useState(false);
+  const [isProductModalOpen, setIsProductModalOpen] = useState(false);
 
-  // Collapse header bar & bottom icons (leaving ONLY floating App Logo + HomeShop text) while scrolling products, restore at top or bottom
+  const [wasLoggedOut, setWasLoggedOut] = useState<boolean>(() => {
+    try {
+      return localStorage.getItem('homeshop_exited_session_v1') === 'true';
+    } catch {
+      return false;
+    }
+  });
+  const [showWelcomePopup, setShowWelcomePopup] = useState<boolean>(() => {
+    try {
+      const hadProfile = Boolean(storage.loadProfile().fullName);
+      const isAuthed = storage.loadUserAuth();
+      const exitedBefore =
+        localStorage.getItem('homeshop_exited_session_v1') === 'true';
+      return isAuthed && (hadProfile || exitedBefore);
+    } catch {
+      return false;
+    }
+  });
+
+  const viewHistoryRef = useRef<AppView[]>(['store']);
+
+  const navigateWithHistory = useCallback(
+    (nextView: AppView) => {
+      setShowWelcomePopup(false);
+      setActiveView((prev) => {
+        if (prev !== nextView) {
+          viewHistoryRef.current = [...viewHistoryRef.current.slice(-10), nextView];
+          try {
+            window.history.pushState({ hsNav: nextView }, '', window.location.href);
+          } catch {
+            // ignore
+          }
+        }
+        return nextView;
+      });
+    },
+    []
+  );
+
+  // Sync product modal close signal & 1-step hardware/browser Back button handling + Exit Confirmation
   useEffect(() => {
-    const updateScrollState = () => {
-      const browseActive = activeView === 'store' || activeView === 'wishlist';
-      if (!browseActive || !isUserLoggedIn) {
-        setIsScrolledCompact(false);
+    if (!isUserLoggedIn) return;
+    try {
+      window.history.pushState({ hsRoot: true }, '', window.location.href);
+    } catch {
+      // ignore
+    }
+
+    const handlePopState = () => {
+      setShowWelcomePopup(false);
+      if (isExitConfirmOpen) {
+        setIsExitConfirmOpen(false);
         return;
       }
-      const docHeight = Math.max(
-        document.documentElement.scrollHeight,
-        document.body.scrollHeight
-      );
-      const winHeight = window.innerHeight;
-      const y = window.scrollY || document.documentElement.scrollTop || 0;
-      const scrollableDistance = docHeight - winHeight;
-      const atTop = y <= 14;
-      const atBottom = scrollableDistance > 80 && y + winHeight >= docHeight - 36;
-      setIsScrolledCompact(scrollableDistance > 80 && !atTop && !atBottom);
+      if (celebratedOrder) {
+        setCelebratedOrder(null);
+      } else if (isCartOpen) {
+        setIsCartOpen(false);
+        setBuyNowRequest(null);
+      } else if (isAdminLoginOpen) {
+        setIsAdminLoginOpen(false);
+      } else if (isReferOpen) {
+        setIsReferOpen(false);
+      } else if (isThanksCardOpen) {
+        setIsThanksCardOpen(false);
+      } else if (isProductModalOpen) {
+        window.dispatchEvent(new CustomEvent('homeshop:close-product-modal'));
+        setIsProductModalOpen(false);
+      } else if (viewHistoryRef.current.length > 1) {
+        viewHistoryRef.current = viewHistoryRef.current.slice(0, -1);
+        const prevView = viewHistoryRef.current[viewHistoryRef.current.length - 1] || 'store';
+        setActiveView(prevView);
+      } else if (activeView !== 'store') {
+        viewHistoryRef.current = ['store'];
+        setActiveView('store');
+      } else {
+        setIsExitConfirmOpen(true);
+      }
+
+      try {
+        window.history.pushState({ hsGuard: Date.now() }, '', window.location.href);
+      } catch {
+        // ignore
+      }
     };
 
-    updateScrollState();
-    window.addEventListener('scroll', updateScrollState, { passive: true });
-    window.addEventListener('resize', updateScrollState);
-    return () => {
-      window.removeEventListener('scroll', updateScrollState);
-      window.removeEventListener('resize', updateScrollState);
-    };
-  }, [activeView, isUserLoggedIn, products.length]);
+    window.addEventListener('popstate', handlePopState);
+    return () => window.removeEventListener('popstate', handlePopState);
+  }, [
+    isUserLoggedIn,
+    activeView,
+    isCartOpen,
+    celebratedOrder,
+    isAdminLoginOpen,
+    isReferOpen,
+    isThanksCardOpen,
+    isProductModalOpen,
+    isExitConfirmOpen,
+  ]);
 
   // Sync changes to localStorage
   useEffect(() => {
@@ -152,14 +225,36 @@ export default function App() {
     setProfile(updatedProfile);
     setIsUserLoggedIn(true);
     setActiveView('store');
+    viewHistoryRef.current = ['store'];
+    if (wasLoggedOut || initialProfileHasName()) {
+      setShowWelcomePopup(true);
+    }
+    try {
+      localStorage.removeItem('homeshop_exited_session_v1');
+    } catch {
+      // ignore
+    }
+    setWasLoggedOut(false);
   };
 
+  const initialProfileHasName = () => Boolean(profile.fullName?.trim());
+
   const handleUserLogout = () => {
+    try {
+      localStorage.setItem('homeshop_exited_session_v1', 'true');
+    } catch {
+      // ignore
+    }
+    setWasLoggedOut(true);
+    setShowWelcomePopup(false);
+    setIsExitConfirmOpen(false);
     setIsUserLoggedIn(false);
     setActiveView('store');
+    viewHistoryRef.current = ['store'];
   };
 
   const handleToggleWishlist = (productId: string) => {
+    setShowWelcomePopup(false);
     setWishlistIds((prev) =>
       prev.includes(productId)
         ? prev.filter((id) => id !== productId)
@@ -173,6 +268,7 @@ export default function App() {
     selectedSize?: string,
     selectedColor?: string
   ) => {
+    setShowWelcomePopup(false);
     setCart((prev) => {
       const existing = prev.find((i) => i.productId === productId);
       if (existing) {
@@ -197,6 +293,7 @@ export default function App() {
     selectedSize?: string,
     selectedColor?: string
   ) => {
+    setShowWelcomePopup(false);
     setCart((prev) => {
       const existing = prev.find((i) => i.productId === productId);
       if (existing) {
@@ -276,6 +373,7 @@ export default function App() {
   };
 
   const handleSyncLatestItems = () => {
+    setShowWelcomePopup(false);
     const freshProducts = storage.loadProducts();
     const freshOrders = storage.loadOrders();
     const freshSettings = storage.loadAdminSettings();
@@ -285,8 +383,9 @@ export default function App() {
   };
 
   const handleOpenAdmin = () => {
+    setShowWelcomePopup(false);
     if (isAdminAuthed) {
-      setActiveView('admin');
+      navigateWithHistory('admin');
     } else {
       setIsAdminLoginOpen(true);
     }
@@ -296,13 +395,13 @@ export default function App() {
     setRememberAdmin(rememberSession);
     setIsAdminAuthed(true);
     setIsAdminLoginOpen(false);
-    setActiveView('admin');
+    navigateWithHistory('admin');
   };
 
   const handleAdminLogout = () => {
     setRememberAdmin(false);
     setIsAdminAuthed(false);
-    setActiveView('store');
+    navigateWithHistory('store');
   };
 
   const handleAddProduct = (product: Product) => {
@@ -356,6 +455,7 @@ export default function App() {
       <UserLoginScreen
         initialProfile={profile}
         onLoginComplete={handleUserLoginComplete}
+        wasLoggedOut={wasLoggedOut}
       />
     );
   }
@@ -366,29 +466,38 @@ export default function App() {
         activeView={activeView}
         onNavigate={(view) => {
           if (view === 'admin' && !isAdminAuthed) {
+            setShowWelcomePopup(false);
             setIsAdminLoginOpen(true);
             return;
           }
-          setActiveView(view);
+          navigateWithHistory(view);
         }}
         cartCount={cartCount}
         orderCount={orders.length}
         wishlistCount={wishlistIds.length}
         availableThanksCards={thanksCardWallet.available}
         onOpenCart={() => {
+          setShowWelcomePopup(false);
           setBuyNowRequest(null);
           setIsCartOpen(true);
         }}
         onOpenAdmin={handleOpenAdmin}
-        onOpenRefer={() => setIsReferOpen(true)}
-        onOpenThanksCards={() => setIsThanksCardOpen(true)}
+        onOpenRefer={() => {
+          setShowWelcomePopup(false);
+          setIsReferOpen(true);
+        }}
+        onOpenThanksCards={() => {
+          setShowWelcomePopup(false);
+          setIsThanksCardOpen(true);
+        }}
         onSyncAll={handleSyncLatestItems}
         isAdminAuthed={isAdminAuthed}
-        isCompactScroll={isScrolledCompact}
         profile={profile}
+        showWelcomePopup={showWelcomePopup}
+        onDismissWelcomePopup={() => setShowWelcomePopup(false)}
       />
 
-      <main className="flex-1 w-full max-w-7xl mx-auto px-2 sm:px-5 pt-36 sm:pt-38 lg:pt-28 min-w-0">
+      <main className="flex-1 w-full max-w-7xl mx-auto px-2 sm:px-5 pt-[156px] sm:pt-[150px] lg:pt-[118px] min-w-0">
         {activeView === 'store' && (
           <Storefront
             products={products}
@@ -399,7 +508,11 @@ export default function App() {
             onBuyNow={handleBuyNow}
             onSyncLatestItems={handleSyncLatestItems}
             onOpenAdmin={handleOpenAdmin}
-            onOpenPartners={() => setActiveView('partners')}
+            onOpenPartners={() => navigateWithHistory('partners')}
+            onProductModalOpenChange={(isOpen) => {
+              setIsProductModalOpen(isOpen);
+              if (isOpen) setShowWelcomePopup(false);
+            }}
           />
         )}
 
@@ -413,16 +526,20 @@ export default function App() {
             onBuyNow={handleBuyNow}
             onSyncLatestItems={handleSyncLatestItems}
             wishlistOnly
-            onBackToStore={() => setActiveView('store')}
+            onBackToStore={() => navigateWithHistory('store')}
             onOpenAdmin={handleOpenAdmin}
-            onOpenPartners={() => setActiveView('partners')}
+            onOpenPartners={() => navigateWithHistory('partners')}
+            onProductModalOpenChange={(isOpen) => {
+              setIsProductModalOpen(isOpen);
+              if (isOpen) setShowWelcomePopup(false);
+            }}
           />
         )}
 
         {activeView === 'orders' && (
           <OrdersView
             orders={orders}
-            onExploreStore={() => setActiveView('store')}
+            onExploreStore={() => navigateWithHistory('store')}
           />
         )}
 
@@ -435,7 +552,7 @@ export default function App() {
             orderCount={orders.length}
             availableThanksCards={thanksCardWallet.available}
             onOpenThanksCards={() => setIsThanksCardOpen(true)}
-            onViewOrders={() => setActiveView('orders')}
+            onViewOrders={() => navigateWithHistory('orders')}
             onLogout={handleUserLogout}
           />
         )}
@@ -451,7 +568,7 @@ export default function App() {
             onCreatePartner={handleCreatePartner}
             onPublishProduct={handleAddProduct}
             onDeleteProduct={handleDeleteProduct}
-            onBackToStore={() => setActiveView('store')}
+            onBackToStore={() => navigateWithHistory('store')}
           />
         )}
 
@@ -470,7 +587,7 @@ export default function App() {
             onUpdateSettings={setAdminSettings}
             onDeletePartner={handleDeletePartner}
             onLogout={handleAdminLogout}
-            onBackToStore={() => setActiveView('store')}
+            onBackToStore={() => navigateWithHistory('store')}
           />
         )}
       </main>
@@ -495,28 +612,28 @@ export default function App() {
             <div className="flex flex-wrap items-center gap-4 text-xs font-bold text-slate-200">
               <button
                 type="button"
-                onClick={() => setActiveView('store')}
+                onClick={() => navigateWithHistory('store')}
                 className="hover:text-amber-300 cursor-pointer"
               >
                 Storefront
               </button>
               <button
                 type="button"
-                onClick={() => setActiveView('orders')}
+                onClick={() => navigateWithHistory('orders')}
                 className="hover:text-amber-300 cursor-pointer"
               >
                 Track Orders
               </button>
               <button
                 type="button"
-                onClick={() => setActiveView('partners')}
+                onClick={() => navigateWithHistory('partners')}
                 className="hover:text-amber-300 cursor-pointer"
               >
                 Become Reseller / Manufacturer
               </button>
               <button
                 type="button"
-                onClick={() => setActiveView('profile')}
+                onClick={() => navigateWithHistory('profile')}
                 className="hover:text-amber-300 cursor-pointer"
               >
                 Refunds &amp; UPI
@@ -530,7 +647,9 @@ export default function App() {
               <p className="text-[11px] font-black uppercase tracking-wider text-amber-300">
                 Contact Us
               </p>
-              <p className="text-sm font-black text-white">Amit Kr. Yadav</p>
+              <p className="text-sm font-black text-white">
+                The Meet Multi Business Hub Pvt. Ltd.
+              </p>
               <p className="text-slate-200 font-medium leading-relaxed">
                 Village Ghongheya, Near Durga Mandir, Benipur, Darbhanga, Bihar, India
               </p>
@@ -578,13 +697,13 @@ export default function App() {
         onUpdateCartItem={handleUpdateCartItem}
         onRemoveItem={handleRemoveCartItem}
         onPlaceOrder={handlePlaceOrder}
-        onViewOrders={() => setActiveView('orders')}
+        onViewOrders={() => navigateWithHistory('orders')}
       />
 
       <FireworksCongratulationModal
         order={celebratedOrder}
         onClose={() => setCelebratedOrder(null)}
-        onTrackOrder={() => setActiveView('orders')}
+        onTrackOrder={() => navigateWithHistory('orders')}
       />
 
       <AdminLoginModal
@@ -607,12 +726,53 @@ export default function App() {
         orders={orders}
         profile={profile}
         onUpdateProfile={setProfile}
-        onGoToProfile={() => setActiveView('profile')}
-        onExploreStore={() => setActiveView('store')}
+        onGoToProfile={() => navigateWithHistory('profile')}
+        onExploreStore={() => navigateWithHistory('store')}
       />
 
       <OfflineIndicator />
       <HindiPromoPopup />
+
+      {/* Back Button App Exit Confirmation Modal */}
+      {isExitConfirmOpen && (
+        <div
+          role="dialog"
+          aria-modal="true"
+          aria-label="Exit App Confirmation"
+          className="fixed inset-0 z-[70] bg-navy-950/70 backdrop-blur-sm flex items-center justify-center p-4"
+        >
+          <div className="w-full max-w-sm rounded-3xl bg-white border-2 border-orange-300 shadow-2xl p-6 text-center space-y-4">
+            <div className="w-14 h-14 rounded-2xl bg-gradient-to-br from-orange-500 to-rose-500 text-white flex items-center justify-center mx-auto shadow-md">
+              <ShieldAlert className="w-7 h-7" />
+            </div>
+            <div className="space-y-1.5">
+              <h2 className="text-lg font-black text-navy-900">
+                Kya aap HomeShop se Exit karna chahte hain?
+              </h2>
+              <p className="text-xs font-medium text-slate-600 leading-relaxed">
+                15%–25% Extra Discount by This App aur Thanks Card offers abhi active hain!
+              </p>
+            </div>
+            <div className="grid grid-cols-2 gap-2.5 pt-1">
+              <button
+                type="button"
+                onClick={() => setIsExitConfirmOpen(false)}
+                className="h-11 rounded-xl bg-navy-900 hover:bg-indigo-800 text-white text-xs font-black cursor-pointer"
+              >
+                Stay in App
+              </button>
+              <button
+                type="button"
+                onClick={handleUserLogout}
+                className="h-11 rounded-xl bg-rose-600 hover:bg-rose-700 text-white text-xs font-black flex items-center justify-center gap-1.5 cursor-pointer"
+              >
+                <LogOut className="w-3.5 h-3.5" />
+                <span>Confirm Exit</span>
+              </button>
+            </div>
+          </div>
+        </div>
+      )}
     </div>
   );
 }

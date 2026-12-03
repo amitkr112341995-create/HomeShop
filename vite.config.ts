@@ -24,7 +24,7 @@ export default defineConfig(() => {
           name: 'HomeShop — Har Kharidi Par Bachat',
           short_name: 'HomeShop',
           description:
-            'HomeShop — Modern dropshipping and reselling store with extra 4% to 8% app-exclusive discounts and live order tracking.',
+            'HomeShop — Modern shopping and reselling store with 15%–25% Extra Discount by This App and live order tracking.',
           theme_color: '#f97316',
           background_color: '#0f1b4c',
           display: 'standalone',

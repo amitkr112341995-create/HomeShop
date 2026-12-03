@@ -85,11 +85,11 @@ export const TrustHighlightsBar: React.FC<TrustHighlightsBarProps> = ({
               </motion.div>
             </motion.div>
             <div className="min-w-0">
-              <p className="text-[10px] sm:text-xs font-black text-navy-950 leading-tight truncate tracking-tight">
+              <p className="text-[10.5px] sm:text-xs font-black text-navy-950 leading-tight truncate tracking-tight">
                 {item.label}
               </p>
               {!compact && (
-                <p className="text-[9px] sm:text-[10px] font-extrabold text-slate-700 truncate">
+                <p className="text-[9px] sm:text-[10.5px] font-black bg-gradient-to-r from-orange-600 via-rose-600 to-indigo-700 bg-clip-text text-transparent truncate">
                   {item.sub}
                 </p>
               )}

@@ -11,6 +11,10 @@ import {
 } from 'lucide-react';
 import { ProductCategory } from '../types';
 import {
+  getSmartSizeOptionsForProduct,
+  stripExternalStoreNames,
+} from '../utils/pricing';
+import {
   ParsedShareResult,
   SHOPPING_APP_PRESETS,
   ShoppingAppPreset,
@@ -91,7 +95,7 @@ export const SmartPasteBox: React.FC<SmartPasteBoxProps> = ({
         ? await fetchAndExtractViaCorsProxy(localParsed.product_link)
         : undefined;
 
-      // Apply immediate proxy scrape data if useful
+      // Apply immediate proxy scrape data if useful (applying +44% once on raw scraped price)
       if (clientScraped?.fetchedOk) {
         const interimImgs =
           clientScraped.images.length > 0
@@ -101,28 +105,56 @@ export const SmartPasteBox: React.FC<SmartPasteBoxProps> = ({
                 localParsed.suggested_image_url
               )
             : localParsed.images;
+        const cleanScrapedTitle = stripExternalStoreNames(
+          clientScraped.title || ''
+        );
+        const cleanScrapedDesc = stripExternalStoreNames(
+          clientScraped.description || ''
+        );
+        const rawScrapedPrice =
+          clientScraped.price && clientScraped.price > 0
+            ? Math.round(clientScraped.price)
+            : localParsed.raw_source_price ?? null;
+        const priceWith44 =
+          rawScrapedPrice && rawScrapedPrice > 0
+            ? Math.round(rawScrapedPrice * 1.44)
+            : localParsed.supplier_base_price;
+        const smartSizes =
+          clientScraped.sizes.length > 0
+            ? clientScraped.sizes
+            : localParsed.sizes && localParsed.sizes.length > 0
+            ? localParsed.sizes
+            : getSmartSizeOptionsForProduct(
+                localParsed.category,
+                cleanScrapedTitle || localParsed.title
+              );
+
         onAutoFill({
           ...localParsed,
-          title: clientScraped.title || localParsed.title,
-          supplier_base_price:
-            clientScraped.price ?? localParsed.supplier_base_price,
+          title:
+            cleanScrapedTitle.length >= 8
+              ? cleanScrapedTitle
+              : localParsed.title,
+          raw_source_price: rawScrapedPrice,
+          supplier_base_price: priceWith44,
+          markup_44_applied: Boolean(priceWith44 && priceWith44 > 0),
           discount_percent:
             clientScraped.discountPercent ?? localParsed.discount_percent,
-          sizes:
-            clientScraped.sizes.length > 0
-              ? clientScraped.sizes
-              : localParsed.sizes,
+          sizes: smartSizes,
           colors:
             clientScraped.colors.length > 0
               ? clientScraped.colors
               : localParsed.colors,
-          prose: clientScraped.description || localParsed.prose,
+          prose:
+            cleanScrapedDesc.length > (localParsed.prose?.length || 0)
+              ? cleanScrapedDesc
+              : localParsed.prose,
           suggested_image_url: interimImgs[0],
           images: interimImgs,
         });
       }
 
-      // 2. Server-side merge + Gemini free AI enrichment + real photo fallback
+      // 2. Server-side merge + Gemini free AI enrichment + real photo fallback (+44% calculated server-side from raw price)
       const resp = await fetch('/api/sync-product', {
         method: 'POST',
         headers: { 'Content-Type': 'application/json' },
@@ -139,7 +171,9 @@ export const SmartPasteBox: React.FC<SmartPasteBoxProps> = ({
           scrapedPage?: boolean;
           title?: string;
           category?: Exclude<ProductCategory, 'All'>;
+          raw_source_price?: number | null;
           supplier_base_price?: number | null;
+          markup_44_applied?: boolean;
           discount_percent?: number | null;
           sizes?: string[];
           colors?: string[];
@@ -160,17 +194,35 @@ export const SmartPasteBox: React.FC<SmartPasteBoxProps> = ({
           localParsed.suggested_image_url
         );
 
+        const resolvedCategory = data.category || localParsed.category;
+        const cleanDataTitle = stripExternalStoreNames(data.title || '');
+        const cleanClientTitle = stripExternalStoreNames(clientScraped?.title || '');
+        const finalTitle =
+          cleanDataTitle.length >= 6
+            ? cleanDataTitle
+            : cleanClientTitle.length >= 6
+            ? cleanClientTitle
+            : localParsed.title;
+
+        const rawPriceResolved =
+          data.raw_source_price ??
+          (clientScraped?.price && clientScraped.price > 0
+            ? Math.round(clientScraped.price)
+            : localParsed.raw_source_price ?? null);
+
+        const finalPriceWith44 =
+          data.supplier_base_price ??
+          (clientScraped?.price && clientScraped.price > 0
+            ? Math.round(clientScraped.price * 1.44)
+            : localParsed.supplier_base_price);
+
         const mergedResult: ParsedShareResult = {
           ...localParsed,
-          title:
-            data.title && data.title.length >= 3
-              ? data.title
-              : clientScraped?.title || localParsed.title,
-          category: data.category || localParsed.category,
-          supplier_base_price:
-            data.supplier_base_price ??
-            clientScraped?.price ??
-            localParsed.supplier_base_price,
+          title: finalTitle,
+          category: resolvedCategory,
+          raw_source_price: rawPriceResolved,
+          supplier_base_price: finalPriceWith44,
+          markup_44_applied: Boolean(finalPriceWith44 && finalPriceWith44 > 0),
           discount_percent:
             data.discount_percent ??
             clientScraped?.discountPercent ??
@@ -182,17 +234,18 @@ export const SmartPasteBox: React.FC<SmartPasteBoxProps> = ({
               ? data.sizes
               : clientScraped?.sizes && clientScraped.sizes.length > 0
               ? clientScraped.sizes
-              : localParsed.sizes,
+              : getSmartSizeOptionsForProduct(resolvedCategory, finalTitle),
           colors:
             data.colors && data.colors.length > 0
               ? data.colors
               : clientScraped?.colors && clientScraped.colors.length > 0
               ? clientScraped.colors
               : localParsed.colors,
-          prose:
+          prose: stripExternalStoreNames(
             data.prose ||
-            clientScraped?.description ||
-            localParsed.prose,
+              clientScraped?.description ||
+              localParsed.prose
+          ),
           aiGeneratedCount: data.aiGeneratedCount || 0,
           syncedFromServer: true,
           needsPaidKeyForAiImages: false,
@@ -202,11 +255,11 @@ export const SmartPasteBox: React.FC<SmartPasteBoxProps> = ({
 
         if (data.scrapedPage || clientScraped?.fetchedOk) {
           setToastMessage(
-            `Synced live from ${localParsed.source_platform}! Title, Price, Sizes, Colours & 4+ Real Photos ready.`
+            `Synced live product! Full Title, Deep Details, +44% Price (₹${finalPriceWith44 || 0}) & Smart Sizes ready.`
           );
         } else {
           setToastMessage(
-            `Site blocked direct scrape — AI auto-filled Title, Description, Price & real matching photos from URL keywords!`
+            `AI auto-filled Full Title, Deep Description, +44% Price (₹${finalPriceWith44 || 0}) & matching photos!`
           );
         }
       } else {

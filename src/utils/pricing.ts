@@ -1,4 +1,75 @@
-import { CartItem, Order, Product, ReturnPolicyType, UserProfile } from '../types';
+import {
+  CartItem,
+  Order,
+  Product,
+  ProductCategory,
+  ReturnPolicyType,
+  UserProfile,
+} from '../types';
+
+const CLIENT_STORE_PATTERNS = [
+  /\b(?:on|at|from|via|buy\s+on|shop\s+at|available\s+on)\s+(?:amazon(?:\.in|\.com)?|flipkart(?:\.com)?|meesho(?:\.com)?|myntra(?:\.com)?|ajio(?:\.com)?|nykaa(?:\.com|fashion)?|snapdeal(?:\.com)?|shopsy(?:\.in)?|jiomart(?:\.com)?|tatacliq(?:\.com)?|firstcry(?:\.com)?|bigbasket(?:\.com)?|blinkit(?:\.com)?|zepto(?:now)?(?:\.com)?|swiggy\s*instamart|instamart|indiamart(?:\.com)?|tradeindia(?:\.com)?|glowroad(?:\.com)?|udaan(?:\.com)?|purplle(?:\.com)?|croma(?:\.com)?|reliance\s*digital|vijay\s*sales|pepperfry(?:\.com)?|urban\s*ladder|hopscotch(?:\.in)?|bewakoof(?:\.com)?|lenskart(?:\.com)?|zivame(?:\.com)?|clovia(?:\.com)?|limeroad(?:\.com)?|shopclues(?:\.com)?|paytm\s*mall|decathlon(?:\.in)?|pharmeasy(?:\.in)?|1mg(?:\.com)?|alibaba(?:\.com)?|aliexpress(?:\.com)?|ebay(?:\.com)?|etsy(?:\.com)?)\b/gi,
+  /\b(?:amazon\.in|amazon\.com|amazon|flipkart\.com|flipkart|meesho\.com|meesho|myntra\.com|myntra|ajio\.com|ajio|nykaa(?:fashion)?\.com|nykaa|snapdeal\.com|snapdeal|shopsy\.in|shopsy|jiomart\.com|jiomart|tatacliq\.com|tatacliq|firstcry\.com|firstcry|bigbasket\.com|bigbasket|blinkit\.com|blinkit|zeptonow\.com|zepto|instamart|indiamart\.com|indiamart|tradeindia\.com|tradeindia|glowroad\.com|glowroad|udaan\.com|udaan|purplle\.com|purplle|shopclues\.com|shopclues|paytmmall\.com|paytmmall|alibaba\.com|alibaba|aliexpress\.com|aliexpress|ebay\.com|ebay|etsy\.com|etsy|limeroad|hopscotch|bewakoof)\b/gi,
+  /\b(?:online\s+shopping\s+india|best\s+prices\s+in\s+india)\b/gi,
+];
+
+export function stripExternalStoreNames(text: string): string {
+  let clean = String(text || '');
+  for (const rx of CLIENT_STORE_PATTERNS) {
+    clean = clean.replace(rx, ' ');
+  }
+  return clean
+    .replace(/\b4%\s*[–-]\s*8%\b/g, '15%–25%')
+    .replace(/\b4\s*to\s*8%\b/gi, '15% to 25%')
+    .replace(/^[\s\-:|–—•,/]+|[\s\-:|–—•,/]+$/g, '')
+    .replace(/\s{2,}/g, ' ')
+    .replace(/\(\s*\)/g, '')
+    .trim();
+}
+
+export function getSmartSizeOptionsForProduct(
+  category: Exclude<ProductCategory, 'All'>,
+  title = ''
+): string[] {
+  const signal = `${category} ${title}`.toLowerCase();
+  if (
+    /\b(shoe|sneaker|slipper|sandal|chappal|loafer|boot|heel|footwear|trainer|crocs|jutti|flip\s*flop)\b/.test(
+      signal
+    )
+  ) {
+    return ['UK 5 (39)', 'UK 6 (40)', 'UK 7 (41)', 'UK 8 (42)', 'UK 9 (43)', 'UK 10 (44)'];
+  }
+  if (
+    category === 'Kids' ||
+    /\b(kid|kids|baby|child|children|toddler|boy|girl|frock|romper)\b/.test(signal)
+  ) {
+    return ['1-2 Years', '2-3 Years', '4-5 Years', '6-7 Years', '8-9 Years', '10-12 Years'];
+  }
+  if (category === 'Jeans' || /\b(jeans|denim|trouser|chinos)\b/.test(signal)) {
+    return ['28', '30', '32', '34', '36', '38', '40'];
+  }
+  if (
+    ['Men', 'Women', 'Shirt', 'Kurti', 'Night Wear', 'Winter', 'Fashion'].includes(category)
+  ) {
+    return ['S', 'M', 'L', 'XL', 'XXL', 'XXXL'];
+  }
+  if (category === 'Artificial') {
+    return ['Free Size', 'Adjustable Fit'];
+  }
+  if (category === 'Grocery') {
+    return ['250g', '500g', '1 Kg', '2 Kg', '5 Kg Pack'];
+  }
+  if (category === 'Beauty') {
+    return ['30 ml', '50 ml', '100 ml', '200 ml'];
+  }
+  if (category === 'Mobile & Laptops') {
+    return ['64 GB', '128 GB', '256 GB', '512 GB SSD'];
+  }
+  if (category === 'Electronics') {
+    return ['Standard Edition', 'Pro Edition'];
+  }
+  return ['Small (Compact)', 'Standard (Medium)', 'Large (Family Size)'];
+}
 
 export function formatINR(amount: number): string {
   return new Intl.NumberFormat('en-IN', {
@@ -17,18 +88,25 @@ export function calculateListingPrice(
 }
 
 export function calculateMRP(listingPrice: number): number {
-  return Math.round(listingPrice * 1.28);
+  return Math.round(listingPrice * 1.38);
 }
 
 /**
- * Automated App Exclusive Discount strictly between 4% and 8% OFF on the listing price.
+ * Storefront App Exclusive Discount strictly between 15% and 25% OFF by This App.
  */
 export function getAppDiscountPercent(listingPrice: number): number {
-  if (listingPrice >= 3000) return 8;
-  if (listingPrice >= 1800) return 7;
-  if (listingPrice >= 1000) return 6;
-  if (listingPrice >= 500) return 5;
-  return 4;
+  if (listingPrice >= 3500) return 25;
+  if (listingPrice >= 2000) return 22;
+  if (listingPrice >= 1200) return 20;
+  if (listingPrice >= 600) return 18;
+  return 15;
+}
+
+/**
+ * Random checkout discount strictly between 15% and 20% OFF applied when ordering.
+ */
+export function generateRandomOrderDiscountPercent(): number {
+  return 15 + Math.floor(Math.random() * 6);
 }
 
 export function getCustomerProductPricing(
@@ -50,7 +128,7 @@ export function getCustomerProductPricing(
     appDiscountPercent,
     appDiscountAmount,
     finalPrice,
-    mrpSavingsPercent: Math.round(((mrp - listingPrice) / mrp) * 100),
+    mrpSavingsPercent: Math.round(((mrp - finalPrice) / mrp) * 100),
   };
 }
 
@@ -58,13 +136,19 @@ export function calculateCartSummary(
   cart: CartItem[],
   products: Product[],
   markupPercent = 15,
-  overrideReturnPolicy?: ReturnPolicyType
+  overrideReturnPolicy?: ReturnPolicyType,
+  orderRandomDiscountPercent?: number
 ) {
   let listingTotal = 0;
   let appDiscountTotal = 0;
   let afterAppDiscountTotal = 0;
   let supplierCostTotal = 0;
   let totalItems = 0;
+
+  const hasOrderDiscountOverride =
+    typeof orderRandomDiscountPercent === 'number' &&
+    orderRandomDiscountPercent >= 15 &&
+    orderRandomDiscountPercent <= 25;
 
   const lineItems = cart
     .map((item) => {
@@ -73,9 +157,20 @@ export function calculateCartSummary(
       const pricing = getCustomerProductPricing(product, markupPercent);
       const qty = Math.max(1, item.quantity);
 
+      const effectivePct = hasOrderDiscountOverride
+        ? orderRandomDiscountPercent!
+        : pricing.appDiscountPercent;
+      const effectiveDiscountPerUnit = hasOrderDiscountOverride
+        ? Math.round((pricing.listingPrice * effectivePct) / 100)
+        : pricing.appDiscountAmount;
+      const effectiveFinalPerUnit = Math.max(
+        1,
+        pricing.listingPrice - effectiveDiscountPerUnit
+      );
+
       const lineListing = pricing.listingPrice * qty;
-      const lineDiscount = pricing.appDiscountAmount * qty;
-      const lineFinal = pricing.finalPrice * qty;
+      const lineDiscount = effectiveDiscountPerUnit * qty;
+      const lineFinal = effectiveFinalPerUnit * qty;
       const lineSupplierCost = product.supplier_base_price * qty;
 
       listingTotal += lineListing;
@@ -87,7 +182,12 @@ export function calculateCartSummary(
       return {
         product,
         quantity: qty,
-        pricing,
+        pricing: {
+          ...pricing,
+          appDiscountPercent: effectivePct,
+          appDiscountAmount: effectiveDiscountPerUnit,
+          finalPrice: effectiveFinalPerUnit,
+        },
         lineListing,
         lineDiscount,
         lineFinal,
@@ -110,10 +210,11 @@ export function calculateCartSummary(
     afterAppDiscountTotal - extraWrongDefectedDiscount
   );
 
-  const avgDiscountPercent =
-    listingTotal > 0
-      ? Math.min(8, Math.max(4, Math.round((appDiscountTotal / listingTotal) * 100)))
-      : 0;
+  const avgDiscountPercent = hasOrderDiscountOverride
+    ? orderRandomDiscountPercent!
+    : listingTotal > 0
+    ? Math.min(25, Math.max(15, Math.round((appDiscountTotal / listingTotal) * 100)))
+    : 15;
 
   return {
     lineItems,

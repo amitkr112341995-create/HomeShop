@@ -1,6 +1,7 @@
 import React, { useEffect, useMemo, useState } from 'react';
 import {
   ArrowLeft,
+  Building2,
   Check,
   CheckCircle2,
   CreditCard,
@@ -17,6 +18,7 @@ import {
   Trash2,
   Truck,
   X,
+  Zap,
 } from 'lucide-react';
 import {
   CartItem,
@@ -27,7 +29,15 @@ import {
   ReturnPolicyType,
   UserProfile,
 } from '../types';
-import { calculateCartSummary, formatINR, maskUpiId } from '../utils/pricing';
+import {
+  calculateCartSummary,
+  formatINR,
+  generateRandomOrderDiscountPercent,
+  getSmartSizeOptionsForProduct,
+  maskAccountNumber,
+  maskUpiId,
+  stripExternalStoreNames,
+} from '../utils/pricing';
 import { ProductIllustration } from './ProductIllustration';
 
 export interface BuyNowRequest {
@@ -150,15 +160,33 @@ export const CartCheckoutDrawer: React.FC<CartCheckoutDrawerProps> = ({
   const [pincode, setPincode] = useState('');
 
   const [paymentMethod, setPaymentMethod] = useState<PaymentMethod>('COD');
+  const [onlineMode, setOnlineMode] = useState<'UPI' | 'BANK_LINK'>('UPI');
   const [sandboxUpi, setSandboxUpi] = useState(
     profile.upi?.upiId || 'customer@okicici'
+  );
+  const [bankHolderName, setBankHolderName] = useState(
+    profile.bankAccount?.accountHolderName || profile.fullName || ''
+  );
+  const [bankName, setBankName] = useState(
+    profile.bankAccount?.bankName || ''
+  );
+  const [bankAccountNumber, setBankAccountNumber] = useState(
+    profile.bankAccount?.accountNumber || ''
+  );
+  const [bankIfsc, setBankIfsc] = useState(
+    profile.bankAccount?.ifscCode || ''
+  );
+  const [focusedField, setFocusedField] = useState<string | null>(null);
+  const [orderRandomDiscountPercent, setOrderRandomDiscountPercent] = useState<number>(() =>
+    generateRandomOrderDiscountPercent()
   );
   const [formError, setFormError] = useState('');
   const [processingPayment, setProcessingPayment] = useState(false);
 
-  // Buy Now jumps directly to Delivery Address & Checkout (do NOT ask Size/Colour)
+  // Roll a fresh 15%-20% random order discount whenever drawer opens + Buy Now jumps directly to Checkout
   useEffect(() => {
     if (!isOpen) return;
+    setOrderRandomDiscountPercent(generateRandomOrderDiscountPercent());
     if (buyNowRequest) {
       const prod = products.find((p) => p.id === buyNowRequest.productId);
       setActiveProductId(buyNowRequest.productId);
@@ -168,7 +196,10 @@ export const CartCheckoutDrawer: React.FC<CartCheckoutDrawerProps> = ({
           DEFAULT_COLOR_OPTIONS[0]
       );
       setSelectedSize(
-        buyNowRequest.selectedSize || prod?.sizes?.[0] || 'Standard'
+        buyNowRequest.selectedSize ||
+          (prod
+            ? getSmartSizeOptionsForProduct(prod.category, prod.title)[0]
+            : 'Standard')
       );
       setReturnPolicy('ALL_ISSUE_EASY');
       setStep('checkout');
@@ -196,7 +227,8 @@ export const CartCheckoutDrawer: React.FC<CartCheckoutDrawerProps> = ({
   useEffect(() => {
     if (!fullName && profile.fullName) setFullName(profile.fullName);
     if (!mobile && profile.mobile) setMobile(profile.mobile);
-  }, [profile.fullName, profile.mobile, fullName, mobile]);
+    if (!bankHolderName && profile.fullName) setBankHolderName(profile.fullName);
+  }, [profile.fullName, profile.mobile, fullName, mobile, bankHolderName]);
 
   const activeBuyNowProduct = useMemo(
     () => products.find((p) => p.id === activeProductId) || null,
@@ -204,8 +236,15 @@ export const CartCheckoutDrawer: React.FC<CartCheckoutDrawerProps> = ({
   );
 
   const summary = useMemo(
-    () => calculateCartSummary(cart, products, markupPercent, returnPolicy),
-    [cart, products, markupPercent, returnPolicy]
+    () =>
+      calculateCartSummary(
+        cart,
+        products,
+        markupPercent,
+        returnPolicy,
+        orderRandomDiscountPercent
+      ),
+    [cart, products, markupPercent, returnPolicy, orderRandomDiscountPercent]
   );
 
   const previewAddress = useMemo(() => {
@@ -248,12 +287,12 @@ export const CartCheckoutDrawer: React.FC<CartCheckoutDrawerProps> = ({
     ])
   ).slice(0, 8);
 
-  const availableSizes = Array.from(
-    new Set([
-      ...(activeBuyNowProduct?.sizes || []),
-      ...STANDARD_SIZE_OPTIONS,
-    ])
-  );
+  const availableSizes = activeBuyNowProduct
+    ? getSmartSizeOptionsForProduct(
+        activeBuyNowProduct.category,
+        stripExternalStoreNames(activeBuyNowProduct.title)
+      )
+    : STANDARD_SIZE_OPTIONS;
 
   const applyCityHint = (hint: (typeof CITY_HINTS)[number]) => {
     setCity(hint.city);
@@ -352,7 +391,7 @@ export const CartCheckoutDrawer: React.FC<CartCheckoutDrawerProps> = ({
         const cartEntry = cart.find((c) => c.productId === line.product.id);
         return {
           productId: line.product.id,
-          title: line.product.title,
+          title: stripExternalStoreNames(line.product.title),
           category: line.product.category,
           image_url: line.product.image_url,
           quantity: line.quantity,
@@ -402,17 +441,39 @@ export const CartCheckoutDrawer: React.FC<CartCheckoutDrawerProps> = ({
   };
 
   const handleSimulateRazorpay = () => {
-    if (!sandboxUpi.includes('@')) {
-      setFormError('Enter a valid UPI ID (e.g. name@okicici).');
-      return;
+    if (onlineMode === 'UPI') {
+      if (!sandboxUpi.includes('@')) {
+        setFormError('Enter a valid UPI ID (e.g. name@okicici).');
+        return;
+      }
+      setFormError('');
+      setProcessingPayment(true);
+      window.setTimeout(() => {
+        setProcessingPayment(false);
+        const ref = `RZP-UPI-${Math.floor(100000 + Math.random() * 900000)}`;
+        finalizeOrder('ONLINE_UPI_RAZORPAY', ref);
+      }, 700);
+    } else {
+      if (!bankHolderName.trim() || !bankName.trim()) {
+        setFormError('Please enter Account Holder Name and Bank Name.');
+        return;
+      }
+      if (bankAccountNumber.replace(/\s+/g, '').length < 9) {
+        setFormError('Please enter a valid Bank Account Number (9+ digits).');
+        return;
+      }
+      if (bankIfsc.trim().length < 6) {
+        setFormError('Please enter valid Bank IFSC Code.');
+        return;
+      }
+      setFormError('');
+      setProcessingPayment(true);
+      window.setTimeout(() => {
+        setProcessingPayment(false);
+        const ref = `BNK-${bankName.trim().slice(0, 4).toUpperCase()}-${bankAccountNumber.slice(-4)}`;
+        finalizeOrder('ONLINE_UPI_RAZORPAY', ref);
+      }, 750);
     }
-    setFormError('');
-    setProcessingPayment(true);
-    window.setTimeout(() => {
-      setProcessingPayment(false);
-      const ref = `RZP-UPI-${Math.floor(100000 + Math.random() * 900000)}`;
-      finalizeOrder('ONLINE_UPI_RAZORPAY', ref);
-    }, 750);
   };
 
   const handleBackStep = () => {
@@ -462,12 +523,13 @@ export const CartCheckoutDrawer: React.FC<CartCheckoutDrawerProps> = ({
               <p className="text-[11px] text-slate-500">
                 {step === 'options' &&
                   'Wrong/Defected Return choose karne par Extra 3% kam lagega!'}
-                {step === 'cart' && 'Extra 4%–8% app-exclusive savings applied'}
+                {step === 'cart' &&
+                  `Random ${summary.avgDiscountPercent}% Order Discount active (15%–25% Extra by This App)`}
                 {step === 'checkout' &&
                   (hasExistingAddresses
                     ? 'Existing Customer: Address tick/select karein ya naya jodein'
                     : 'First Time Order: Landmark, Block & District details bharein')}
-                {step === 'razorpay' && 'Instant UPI verification'}
+                {step === 'razorpay' && 'Instant UPI & Bank Link Payment Verification'}
               </p>
             </div>
           </div>
@@ -693,7 +755,7 @@ export const CartCheckoutDrawer: React.FC<CartCheckoutDrawerProps> = ({
                     Your HomeShop cart is empty
                   </p>
                   <p className="text-sm text-slate-500 max-w-xs mx-auto">
-                    Add products from the storefront to unlock 4%–8% instant app discounts.
+                    Add products from the storefront to unlock 15%–25% Extra Discount by This App.
                   </p>
                   <button
                     type="button"
@@ -862,7 +924,7 @@ export const CartCheckoutDrawer: React.FC<CartCheckoutDrawerProps> = ({
                     </div>
                     <div className="flex justify-between text-sm text-emerald-700">
                       <span>
-                        App Exclusive Discount ({summary.avgDiscountPercent}% OFF)
+                        Order Discount Applied ({summary.avgDiscountPercent}% Random OFF · 15%–20%)
                       </span>
                       <span className="font-semibold tabular-nums">
                         -{formatINR(summary.appDiscountTotal)}
@@ -1006,10 +1068,37 @@ export const CartCheckoutDrawer: React.FC<CartCheckoutDrawerProps> = ({
                       <input
                         type="text"
                         value={fullName}
+                        onFocus={() => setFocusedField('fullName')}
                         onChange={(e) => setFullName(e.target.value)}
                         placeholder="Recipient Full Name"
                         className="w-full h-10 px-3 rounded-xl border border-slate-200 bg-white text-sm focus:border-orange-500 focus:outline-none"
                       />
+                      {focusedField === 'fullName' && (
+                        <div className="flex flex-wrap gap-1 mt-1">
+                          {Array.from(
+                            new Set(
+                              [
+                                profile.fullName,
+                                'Amit Kumar',
+                                'Priya Sharma',
+                                'Rahul Verma',
+                              ].filter(Boolean)
+                            )
+                          ).map((s) => (
+                            <button
+                              key={s}
+                              type="button"
+                              onMouseDown={(e) => {
+                                e.preventDefault();
+                                setFullName(s);
+                              }}
+                              className="px-2 py-0.5 rounded-md bg-orange-100 hover:bg-orange-500 hover:text-white text-[10px] font-bold text-navy-900 cursor-pointer"
+                            >
+                              {s}
+                            </button>
+                          ))}
+                        </div>
+                      )}
                     </div>
                     <div>
                       <label className="block text-xs font-bold text-slate-700 mb-1">
@@ -1019,10 +1108,25 @@ export const CartCheckoutDrawer: React.FC<CartCheckoutDrawerProps> = ({
                         type="tel"
                         maxLength={10}
                         value={mobile}
+                        onFocus={() => setFocusedField('mobile')}
                         onChange={(e) => setMobile(e.target.value.replace(/\D/g, ''))}
                         placeholder="10-digit mobile"
                         className="w-full h-10 px-3 rounded-xl border border-slate-200 bg-white text-sm tabular-nums focus:border-orange-500 focus:outline-none"
                       />
+                      {focusedField === 'mobile' && profile.mobile && (
+                        <div className="flex flex-wrap gap-1 mt-1">
+                          <button
+                            type="button"
+                            onMouseDown={(e) => {
+                              e.preventDefault();
+                              setMobile(profile.mobile);
+                            }}
+                            className="px-2 py-0.5 rounded-md bg-orange-100 hover:bg-orange-500 hover:text-white text-[10px] font-bold text-navy-900 tabular-nums cursor-pointer"
+                          >
+                            Use {profile.mobile}
+                          </button>
+                        </div>
+                      )}
                     </div>
                   </div>
 
@@ -1033,10 +1137,32 @@ export const CartCheckoutDrawer: React.FC<CartCheckoutDrawerProps> = ({
                     <input
                       type="text"
                       value={street}
+                      onFocus={() => setFocusedField('street')}
                       onChange={(e) => setStreet(e.target.value)}
-                      placeholder="e.g. Village Rampur, House 14, Ward 5"
+                      placeholder="e.g. Village Ghongheya, House 14, Ward 5"
                       className="w-full h-10 px-3 rounded-xl border border-slate-200 bg-white text-sm focus:border-orange-500 focus:outline-none"
                     />
+                    {focusedField === 'street' && (
+                      <div className="flex flex-wrap gap-1 mt-1">
+                        {[
+                          'Village Ghongheya, Ward 5',
+                          'Main Market Road, House 18',
+                          'Station Road, Colony 2',
+                        ].map((s) => (
+                          <button
+                            key={s}
+                            type="button"
+                            onMouseDown={(e) => {
+                              e.preventDefault();
+                              setStreet(s);
+                            }}
+                            className="px-2 py-0.5 rounded-md bg-orange-100 hover:bg-orange-500 hover:text-white text-[10px] font-bold text-navy-900 cursor-pointer"
+                          >
+                            {s}
+                          </button>
+                        ))}
+                      </div>
+                    )}
                   </div>
 
                   <div className="grid grid-cols-1 sm:grid-cols-2 gap-3">
@@ -1047,10 +1173,32 @@ export const CartCheckoutDrawer: React.FC<CartCheckoutDrawerProps> = ({
                       <input
                         type="text"
                         value={landmark}
+                        onFocus={() => setFocusedField('landmark')}
                         onChange={(e) => setLandmark(e.target.value)}
-                        placeholder="e.g. Near Shiv Mandir / Middle School"
+                        placeholder="e.g. Near Durga Mandir / Middle School"
                         className="w-full h-10 px-3 rounded-xl border border-slate-200 bg-white text-sm focus:border-orange-500 focus:outline-none"
                       />
+                      {focusedField === 'landmark' && (
+                        <div className="flex flex-wrap gap-1 mt-1">
+                          {[
+                            'Near Durga Mandir',
+                            'Near Primary School',
+                            'Near Bus Stand',
+                          ].map((s) => (
+                            <button
+                              key={s}
+                              type="button"
+                              onMouseDown={(e) => {
+                                e.preventDefault();
+                                setLandmark(s);
+                              }}
+                              className="px-2 py-0.5 rounded-md bg-orange-100 hover:bg-orange-500 hover:text-white text-[10px] font-bold text-navy-900 cursor-pointer"
+                            >
+                              {s}
+                            </button>
+                          ))}
+                        </div>
+                      )}
                     </div>
                     <div>
                       <label className="block text-xs font-bold text-slate-700 mb-1">
@@ -1059,10 +1207,28 @@ export const CartCheckoutDrawer: React.FC<CartCheckoutDrawerProps> = ({
                       <input
                         type="text"
                         value={block}
+                        onFocus={() => setFocusedField('block')}
                         onChange={(e) => setBlock(e.target.value)}
-                        placeholder="e.g. Sadar Block"
+                        placeholder="e.g. Benipur Block"
                         className="w-full h-10 px-3 rounded-xl border border-slate-200 bg-white text-sm focus:border-orange-500 focus:outline-none"
                       />
+                      {focusedField === 'block' && (
+                        <div className="flex flex-wrap gap-1 mt-1">
+                          {['Benipur', 'Sadar Block', 'Baheri'].map((s) => (
+                            <button
+                              key={s}
+                              type="button"
+                              onMouseDown={(e) => {
+                                e.preventDefault();
+                                setBlock(s);
+                              }}
+                              className="px-2 py-0.5 rounded-md bg-orange-100 hover:bg-orange-500 hover:text-white text-[10px] font-bold text-navy-900 cursor-pointer"
+                            >
+                              {s}
+                            </button>
+                          ))}
+                        </div>
+                      )}
                     </div>
                   </div>
 
@@ -1074,10 +1240,28 @@ export const CartCheckoutDrawer: React.FC<CartCheckoutDrawerProps> = ({
                       <input
                         type="text"
                         value={district}
+                        onFocus={() => setFocusedField('district')}
                         onChange={(e) => setDistrict(e.target.value)}
                         placeholder="District name"
                         className="w-full h-10 px-3 rounded-xl border border-slate-200 bg-white text-sm focus:border-orange-500 focus:outline-none"
                       />
+                      {focusedField === 'district' && (
+                        <div className="flex flex-wrap gap-1 mt-1">
+                          {['Darbhanga', 'Patna', 'Madhubani'].map((s) => (
+                            <button
+                              key={s}
+                              type="button"
+                              onMouseDown={(e) => {
+                                e.preventDefault();
+                                setDistrict(s);
+                              }}
+                              className="px-2 py-0.5 rounded-md bg-orange-100 hover:bg-orange-500 hover:text-white text-[10px] font-bold text-navy-900 cursor-pointer"
+                            >
+                              {s}
+                            </button>
+                          ))}
+                        </div>
+                      )}
                     </div>
                     <div>
                       <label className="block text-xs font-bold text-slate-700 mb-1">
@@ -1086,10 +1270,28 @@ export const CartCheckoutDrawer: React.FC<CartCheckoutDrawerProps> = ({
                       <input
                         type="text"
                         value={city}
+                        onFocus={() => setFocusedField('city')}
                         onChange={(e) => setCity(e.target.value)}
                         placeholder="City / Town"
                         className="w-full h-10 px-3 rounded-xl border border-slate-200 bg-white text-sm focus:border-orange-500 focus:outline-none"
                       />
+                      {focusedField === 'city' && (
+                        <div className="flex flex-wrap gap-1 mt-1">
+                          {['Benipur', 'Darbhanga', 'Patna'].map((s) => (
+                            <button
+                              key={s}
+                              type="button"
+                              onMouseDown={(e) => {
+                                e.preventDefault();
+                                setCity(s);
+                              }}
+                              className="px-2 py-0.5 rounded-md bg-orange-100 hover:bg-orange-500 hover:text-white text-[10px] font-bold text-navy-900 cursor-pointer"
+                            >
+                              {s}
+                            </button>
+                          ))}
+                        </div>
+                      )}
                     </div>
                   </div>
 
@@ -1101,10 +1303,28 @@ export const CartCheckoutDrawer: React.FC<CartCheckoutDrawerProps> = ({
                       <input
                         type="text"
                         value={stateName}
+                        onFocus={() => setFocusedField('state')}
                         onChange={(e) => setStateName(e.target.value)}
                         placeholder="State"
                         className="w-full h-10 px-3 rounded-xl border border-slate-200 bg-white text-sm focus:border-orange-500 focus:outline-none"
                       />
+                      {focusedField === 'state' && (
+                        <div className="flex flex-wrap gap-1 mt-1">
+                          {['Bihar', 'Uttar Pradesh', 'Delhi'].map((s) => (
+                            <button
+                              key={s}
+                              type="button"
+                              onMouseDown={(e) => {
+                                e.preventDefault();
+                                setStateName(s);
+                              }}
+                              className="px-2 py-0.5 rounded-md bg-orange-100 hover:bg-orange-500 hover:text-white text-[10px] font-bold text-navy-900 cursor-pointer"
+                            >
+                              {s}
+                            </button>
+                          ))}
+                        </div>
+                      )}
                     </div>
                     <div>
                       <label className="block text-xs font-bold text-slate-700 mb-1">
@@ -1114,48 +1334,97 @@ export const CartCheckoutDrawer: React.FC<CartCheckoutDrawerProps> = ({
                         type="text"
                         maxLength={6}
                         value={pincode}
+                        onFocus={() => setFocusedField('pincode')}
                         onChange={(e) => setPincode(e.target.value.replace(/\D/g, ''))}
                         placeholder="6-digit PIN"
                         className="w-full h-10 px-3 rounded-xl border border-orange-300 bg-white text-sm font-bold tabular-nums focus:border-orange-500 focus:outline-none"
                       />
+                      {focusedField === 'pincode' && (
+                        <div className="flex flex-wrap gap-1 mt-1">
+                          {['847201', '846004', '800001'].map((s) => (
+                            <button
+                              key={s}
+                              type="button"
+                              onMouseDown={(e) => {
+                                e.preventDefault();
+                                setPincode(s);
+                              }}
+                              className="px-2 py-0.5 rounded-md bg-orange-100 hover:bg-orange-500 hover:text-white text-[10px] font-bold text-navy-900 tabular-nums cursor-pointer"
+                            >
+                              {s}
+                            </button>
+                          ))}
+                        </div>
+                      )}
                     </div>
                   </div>
                 </div>
               )}
 
-              {/* Return Policy Selection (-3% on Wrong/Defected) */}
-              <div className="rounded-2xl border border-emerald-200 bg-emerald-50/40 p-3 space-y-2">
-                <p className="text-xs font-extrabold text-navy-900 flex items-center gap-1.5">
-                  <ShieldCheck className="w-4 h-4 text-emerald-600" />
-                  <span>Return Policy (Extra 3% Discount Option)</span>
-                </p>
+              {/* Highlighted Random 15%-20% App Order Discount Summary */}
+              <div className="rounded-2xl border-2 border-amber-300 bg-gradient-to-r from-amber-50 via-orange-50 to-rose-50 p-3.5 space-y-1.5 shadow-2xs">
+                <div className="flex items-center justify-between gap-2 flex-wrap">
+                  <span className="inline-flex items-center gap-1.5 text-xs font-black text-navy-900">
+                    <Sparkles className="w-4 h-4 text-orange-500 shrink-0" />
+                    <span>Instant Order Discount ({summary.avgDiscountPercent}% App OFF · 15%–20%)</span>
+                  </span>
+                  <span className="px-2 py-0.5 rounded-lg bg-emerald-600 text-white text-[10px] font-black tabular-nums">
+                    Saved {formatINR(summary.appDiscountTotal + summary.extraWrongDefectedDiscount)}
+                  </span>
+                </div>
+                <div className="flex justify-between items-baseline text-xs text-slate-700 font-bold">
+                  <span>Listing Price: {formatINR(summary.listingTotal)}</span>
+                  <span className="text-sm font-black text-navy-900 tabular-nums">
+                    Payable: {formatINR(summary.finalPayable)}
+                  </span>
+                </div>
+              </div>
+
+              {/* Return Policy + Superfast Refund Highlight (-3% on Wrong/Defected) */}
+              <div className="rounded-2xl border border-emerald-200 bg-emerald-50/50 p-3.5 space-y-2.5">
+                <div className="flex items-center justify-between gap-2 flex-wrap">
+                  <p className="text-xs font-extrabold text-navy-900 flex items-center gap-1.5">
+                    <ShieldCheck className="w-4 h-4 text-emerald-600 shrink-0" />
+                    <span>Return Policy &amp; Refund Guarantee</span>
+                  </p>
+                  <span className="inline-flex items-center gap-1 px-2 py-0.5 rounded-lg bg-gradient-to-r from-amber-400 to-orange-500 text-navy-950 text-[10px] font-black shadow-2xs">
+                    <Zap className="w-3 h-3 fill-current" />
+                    <span>Superfast Refund</span>
+                  </span>
+                </div>
                 <div className="grid grid-cols-2 gap-2">
                   <button
                     type="button"
                     onClick={() => setReturnPolicy('ALL_ISSUE_EASY')}
-                    className={`p-2 rounded-xl border text-left text-[11px] font-bold cursor-pointer ${
+                    className={`p-2.5 rounded-xl border text-left text-[11px] font-bold cursor-pointer flex items-center gap-1.5 ${
                       returnPolicy === 'ALL_ISSUE_EASY'
                         ? 'bg-navy-900 text-white border-navy-900'
                         : 'bg-white text-slate-700 border-slate-200'
                     }`}
                   >
-                    7 Days Easy Return
+                    <ShieldCheck className="w-3.5 h-3.5 text-emerald-400 shrink-0" />
+                    <span>7 Days Easy Return</span>
                   </button>
                   <button
                     type="button"
                     onClick={() => setReturnPolicy('WRONG_DEFECTED_ONLY')}
-                    className={`p-2 rounded-xl border text-left text-[11px] font-bold cursor-pointer ${
+                    className={`p-2.5 rounded-xl border text-left text-[11px] font-bold cursor-pointer flex items-center gap-1.5 ${
                       returnPolicy === 'WRONG_DEFECTED_ONLY'
                         ? 'bg-emerald-600 text-white border-emerald-600'
                         : 'bg-white text-emerald-800 border-emerald-300'
                     }`}
                   >
-                    Wrong/Defected Only (-3% OFF)
+                    <Zap className="w-3.5 h-3.5 shrink-0" />
+                    <span>Wrong/Defected (-3% OFF)</span>
                   </button>
                 </div>
+                <p className="text-[10.5px] font-bold text-emerald-800 flex items-center gap-1.5">
+                  <Zap className="w-3.5 h-3.5 text-amber-500 shrink-0" />
+                  <span>Superfast Refund directly to your UPI or Bank Account within hours of pickup.</span>
+                </p>
               </div>
 
-              {/* Payment Method */}
+              {/* Payment Method: COD or Online (UPI + Bank Account Link) */}
               <div className="space-y-2.5">
                 <h3 className="text-xs font-bold text-navy-900 uppercase tracking-wide">
                   Payment Method
@@ -1188,32 +1457,63 @@ export const CartCheckoutDrawer: React.FC<CartCheckoutDrawerProps> = ({
                   </div>
                 </label>
 
-                <label
-                  className={`flex items-start gap-3 p-3.5 rounded-xl border cursor-pointer transition-colors ${
+                <div
+                  className={`p-3.5 rounded-xl border transition-colors space-y-2.5 ${
                     paymentMethod === 'ONLINE_UPI_RAZORPAY'
                       ? 'border-orange-500 bg-orange-50/50'
                       : 'border-slate-200 hover:border-slate-300'
                   }`}
                 >
-                  <input
-                    type="radio"
-                    name="paymentMethod"
-                    checked={paymentMethod === 'ONLINE_UPI_RAZORPAY'}
-                    onChange={() => setPaymentMethod('ONLINE_UPI_RAZORPAY')}
-                    className="mt-1 accent-orange-500"
-                  />
-                  <div className="flex-1">
-                    <div className="flex items-center justify-between">
-                      <span className="text-sm font-bold text-navy-900">
-                        Online Payment (UPI / Razorpay)
-                      </span>
-                      <CreditCard className="w-4 h-4 text-navy-800" />
+                  <label className="flex items-start gap-3 cursor-pointer">
+                    <input
+                      type="radio"
+                      name="paymentMethod"
+                      checked={paymentMethod === 'ONLINE_UPI_RAZORPAY'}
+                      onChange={() => setPaymentMethod('ONLINE_UPI_RAZORPAY')}
+                      className="mt-1 accent-orange-500"
+                    />
+                    <div className="flex-1">
+                      <div className="flex items-center justify-between">
+                        <span className="text-sm font-bold text-navy-900">
+                          Online Payment (UPI ID / Bank Account Link)
+                        </span>
+                        <CreditCard className="w-4 h-4 text-navy-800" />
+                      </div>
+                      <p className="text-xs text-slate-500 mt-0.5">
+                        Pay securely via any UPI app OR direct Bank Account Link.
+                      </p>
                     </div>
-                    <p className="text-xs text-slate-500 mt-0.5">
-                      Pay securely via UPI, Cards, or Netbanking.
-                    </p>
-                  </div>
-                </label>
+                  </label>
+
+                  {paymentMethod === 'ONLINE_UPI_RAZORPAY' && (
+                    <div className="grid grid-cols-2 gap-2 pt-1 pl-6">
+                      <button
+                        type="button"
+                        onClick={() => setOnlineMode('UPI')}
+                        className={`py-2 px-2.5 rounded-xl border text-[11px] font-black flex items-center justify-center gap-1.5 cursor-pointer ${
+                          onlineMode === 'UPI'
+                            ? 'bg-navy-900 text-white border-navy-900'
+                            : 'bg-white text-navy-900 border-slate-200'
+                        }`}
+                      >
+                        <Smartphone className="w-3.5 h-3.5" />
+                        <span>Pay via UPI ID</span>
+                      </button>
+                      <button
+                        type="button"
+                        onClick={() => setOnlineMode('BANK_LINK')}
+                        className={`py-2 px-2.5 rounded-xl border text-[11px] font-black flex items-center justify-center gap-1.5 cursor-pointer ${
+                          onlineMode === 'BANK_LINK'
+                            ? 'bg-navy-900 text-white border-navy-900'
+                            : 'bg-white text-navy-900 border-slate-200'
+                        }`}
+                      >
+                        <Building2 className="w-3.5 h-3.5" />
+                        <span>Bank Link</span>
+                      </button>
+                    </div>
+                  )}
+                </div>
               </div>
 
               {/* Delivery Address + PIN Verification Preview right before Confirm Order */}
@@ -1256,19 +1556,21 @@ export const CartCheckoutDrawer: React.FC<CartCheckoutDrawerProps> = ({
             </form>
           )}
 
-          {/* STEP: RAZORPAY / UPI — Shows Full Delivery Address & PIN Code + Add New Address */}
+          {/* STEP: RAZORPAY / UPI OR BANK LINK — Shows Full Delivery Address & PIN Code */}
           {step === 'razorpay' && (
             <div className="space-y-4">
               <div className="rounded-2xl bg-navy-900 text-white p-5 space-y-2">
                 <div className="flex items-center justify-between text-xs text-orange-200">
-                  <span className="font-semibold">Final Payment · Instant UPI Checkout</span>
+                  <span className="font-semibold">
+                    Final Payment · {summary.avgDiscountPercent}% Random Order OFF Applied
+                  </span>
                   <ShieldCheck className="w-4 h-4" />
                 </div>
                 <p className="text-2xl font-extrabold tabular-nums">
                   {formatINR(summary.finalPayable)}
                 </p>
                 <p className="text-xs text-white/75">
-                  Paying to HomeShop Merchant · {summary.totalItems} item(s)
+                  Saved {formatINR(summary.appDiscountTotal + summary.extraWrongDefectedDiscount)} · {summary.totalItems} item(s)
                 </p>
               </div>
 
@@ -1307,45 +1609,154 @@ export const CartCheckoutDrawer: React.FC<CartCheckoutDrawerProps> = ({
               </div>
 
               <div className="p-4 rounded-2xl border border-slate-200 space-y-3">
-                <div className="flex items-center gap-2 text-sm font-bold text-navy-900">
-                  <Smartphone className="w-4 h-4 text-orange-500" />
-                  <span>Enter UPI ID to Confirm Order</span>
+                {/* Switch between UPI ID & Bank Link */}
+                <div className="grid grid-cols-2 gap-2">
+                  <button
+                    type="button"
+                    onClick={() => {
+                      setOnlineMode('UPI');
+                      setFormError('');
+                    }}
+                    className={`h-10 rounded-xl border text-xs font-black flex items-center justify-center gap-1.5 cursor-pointer ${
+                      onlineMode === 'UPI'
+                        ? 'bg-navy-900 text-white border-navy-900'
+                        : 'bg-slate-50 text-navy-900 border-slate-200'
+                    }`}
+                  >
+                    <Smartphone className="w-4 h-4" />
+                    <span>Pay via UPI ID</span>
+                  </button>
+                  <button
+                    type="button"
+                    onClick={() => {
+                      setOnlineMode('BANK_LINK');
+                      setFormError('');
+                    }}
+                    className={`h-10 rounded-xl border text-xs font-black flex items-center justify-center gap-1.5 cursor-pointer ${
+                      onlineMode === 'BANK_LINK'
+                        ? 'bg-navy-900 text-white border-navy-900'
+                        : 'bg-slate-50 text-navy-900 border-slate-200'
+                    }`}
+                  >
+                    <Building2 className="w-4 h-4" />
+                    <span>Pay via Bank Link</span>
+                  </button>
                 </div>
-                <input
-                  type="text"
-                  value={sandboxUpi}
-                  onChange={(e) => setSandboxUpi(e.target.value)}
-                  placeholder="yourname@okicici"
-                  className="w-full h-11 px-3 rounded-xl border border-slate-200 text-sm focus:border-orange-500 focus:outline-none"
-                />
-                {profile.upi && (
-                  <p className="text-xs text-emerald-700 font-medium">
-                    Linked Profile UPI: {maskUpiId(profile.upi.upiId)}
-                  </p>
+
+                {onlineMode === 'UPI' ? (
+                  <div className="space-y-2.5">
+                    <div className="flex items-center gap-2 text-sm font-bold text-navy-900">
+                      <Smartphone className="w-4 h-4 text-orange-500" />
+                      <span>Enter UPI ID (PhonePe / GPay / Paytm / BHIM)</span>
+                    </div>
+                    <input
+                      type="text"
+                      value={sandboxUpi}
+                      onChange={(e) => setSandboxUpi(e.target.value)}
+                      placeholder="yourname@okicici"
+                      className="w-full h-11 px-3 rounded-xl border border-slate-200 text-sm focus:border-orange-500 focus:outline-none"
+                    />
+                    <div className="flex flex-wrap gap-1.5">
+                      {['@okicici', '@ybl', '@paytm', '@oksbi'].map((suffix) => (
+                        <button
+                          key={suffix}
+                          type="button"
+                          onClick={() => {
+                            const handle = sandboxUpi.split('@')[0] || 'customer';
+                            setSandboxUpi(`${handle}${suffix}`);
+                          }}
+                          className="px-2 py-0.5 rounded-md bg-orange-50 border border-orange-200 text-[10px] font-bold text-navy-900 cursor-pointer"
+                        >
+                          {suffix}
+                        </button>
+                      ))}
+                    </div>
+                    {profile.upi && (
+                      <p className="text-xs text-emerald-700 font-medium">
+                        Linked Profile UPI: {maskUpiId(profile.upi.upiId)}
+                      </p>
+                    )}
+                  </div>
+                ) : (
+                  <div className="space-y-2.5">
+                    <div className="flex items-center gap-2 text-sm font-bold text-navy-900">
+                      <Building2 className="w-4 h-4 text-orange-500" />
+                      <span>Link Bank Account for Instant Order Payment</span>
+                    </div>
+                    <input
+                      type="text"
+                      value={bankHolderName}
+                      onChange={(e) => setBankHolderName(e.target.value)}
+                      placeholder="Account Holder Full Name"
+                      className="w-full h-10 px-3 rounded-xl border border-slate-200 text-sm focus:border-orange-500 focus:outline-none"
+                    />
+                    <input
+                      type="text"
+                      value={bankName}
+                      onChange={(e) => setBankName(e.target.value)}
+                      placeholder="Bank Name (e.g. State Bank of India)"
+                      className="w-full h-10 px-3 rounded-xl border border-slate-200 text-sm focus:border-orange-500 focus:outline-none"
+                    />
+                    <div className="flex flex-wrap gap-1">
+                      {['State Bank of India', 'HDFC Bank', 'ICICI Bank', 'Punjab National Bank'].map((b) => (
+                        <button
+                          key={b}
+                          type="button"
+                          onClick={() => setBankName(b)}
+                          className="px-2 py-0.5 rounded-md bg-indigo-50 border border-indigo-200 text-[10px] font-bold text-navy-900 cursor-pointer"
+                        >
+                          {b}
+                        </button>
+                      ))}
+                    </div>
+                    <div className="grid grid-cols-2 gap-2">
+                      <input
+                        type="text"
+                        value={bankAccountNumber}
+                        onChange={(e) => setBankAccountNumber(e.target.value.replace(/\D/g, ''))}
+                        placeholder="Account Number"
+                        className="w-full h-10 px-3 rounded-xl border border-slate-200 text-sm tabular-nums focus:border-orange-500 focus:outline-none"
+                      />
+                      <input
+                        type="text"
+                        value={bankIfsc}
+                        onChange={(e) => setBankIfsc(e.target.value.toUpperCase())}
+                        placeholder="IFSC (e.g. SBIN0001234)"
+                        className="w-full h-10 px-3 rounded-xl border border-slate-200 text-sm font-mono uppercase focus:border-orange-500 focus:outline-none"
+                      />
+                    </div>
+                    {profile.bankAccount && (
+                      <p className="text-xs text-emerald-700 font-medium">
+                        Saved Bank: {profile.bankAccount.bankName} ({maskAccountNumber(profile.bankAccount.accountNumber)})
+                      </p>
+                    )}
+                  </div>
                 )}
 
                 {formError && (
                   <p className="text-xs font-semibold text-rose-600">{formError}</p>
                 )}
 
-                <button
-                  type="button"
-                  disabled={processingPayment}
-                  onClick={handleSimulateRazorpay}
-                  className="w-full h-12 rounded-xl bg-gradient-to-r from-orange-500 to-rose-500 hover:brightness-110 text-white text-sm font-extrabold transition-all flex items-center justify-center gap-2 cursor-pointer disabled:opacity-60 shadow-md"
-                >
-                  {processingPayment
-                    ? 'Confirming Order...'
-                    : `Confirm Order & Pay ${formatINR(summary.finalPayable)}`}
-                </button>
+                <div className="pb-4 sm:pb-1">
+                  <button
+                    type="button"
+                    disabled={processingPayment}
+                    onClick={handleSimulateRazorpay}
+                    className="w-full h-12 rounded-xl bg-gradient-to-r from-orange-500 to-rose-500 hover:brightness-110 text-white text-sm font-extrabold transition-all flex items-center justify-center gap-2 cursor-pointer disabled:opacity-60 shadow-md"
+                  >
+                    {processingPayment
+                      ? 'Confirming Order...'
+                      : `Confirm Order & Pay ${formatINR(summary.finalPayable)}`}
+                  </button>
+                </div>
               </div>
             </div>
           )}
         </div>
 
-        {/* Sticky Footer CTAs */}
+        {/* Raised Sticky Footer CTAs (Safely clear of bottom mobile back/exit area) */}
         {step === 'options' && activeBuyNowProduct && (
-          <div className="p-4 sm:p-5 border-t border-orange-100 bg-white space-y-2">
+          <div className="px-4 sm:px-5 pt-3 pb-8 sm:pb-6 border-t border-orange-100 bg-white space-y-2 shadow-[0_-4px_16px_rgba(15,27,76,0.06)]">
             <button
               type="button"
               onClick={handleConfirmOptions}
@@ -1357,14 +1768,15 @@ export const CartCheckoutDrawer: React.FC<CartCheckoutDrawerProps> = ({
         )}
 
         {step === 'cart' && summary.lineItems.length > 0 && (
-          <div className="p-5 border-t border-slate-200 bg-white space-y-2.5">
+          <div className="px-5 pt-3 pb-8 sm:pb-6 border-t border-slate-200 bg-white space-y-2.5 shadow-[0_-4px_16px_rgba(15,27,76,0.06)]">
             <div className="flex items-center justify-between text-xs text-emerald-700 font-semibold">
               <span className="flex items-center gap-1">
                 <Sparkles className="w-3.5 h-3.5" />
-                Total Saved{' '}
+                Total Saved ({summary.avgDiscountPercent}% Order OFF ·{' '}
                 {formatINR(
                   summary.appDiscountTotal + summary.extraWrongDefectedDiscount
                 )}
+                )
               </span>
               <span className="tabular-nums font-bold text-navy-900 text-sm">
                 {formatINR(summary.finalPayable)}
@@ -1384,7 +1796,7 @@ export const CartCheckoutDrawer: React.FC<CartCheckoutDrawerProps> = ({
         )}
 
         {step === 'checkout' && (
-          <div className="p-5 border-t border-orange-100 bg-white">
+          <div className="px-5 pt-3 pb-8 sm:pb-6 border-t border-orange-100 bg-white shadow-[0_-4px_16px_rgba(15,27,76,0.06)]">
             <button
               type="submit"
               form="checkout-form"

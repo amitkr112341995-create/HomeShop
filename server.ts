@@ -85,6 +85,56 @@ function isLikelyProductImage(url: string): boolean {
   );
 }
 
+const EXTERNAL_STORE_PATTERNS = [
+  /\b(?:on|at|from|via|buy\s+on|shop\s+at|available\s+on)\s+(?:amazon(?:\.in|\.com)?|flipkart(?:\.com)?|meesho(?:\.com)?|myntra(?:\.com)?|ajio(?:\.com)?|nykaa(?:\.com|fashion)?|snapdeal(?:\.com)?|shopsy(?:\.in)?|jiomart(?:\.com)?|tatacliq(?:\.com)?|firstcry(?:\.com)?|bigbasket(?:\.com)?|blinkit(?:\.com)?|zepto(?:now)?(?:\.com)?|swiggy\s*instamart|instamart|indiamart(?:\.com)?|tradeindia(?:\.com)?|glowroad(?:\.com)?|udaan(?:\.com)?|purplle(?:\.com)?|croma(?:\.com)?|reliance\s*digital|vijay\s*sales|pepperfry(?:\.com)?|urban\s*ladder|hopscotch(?:\.in)?|bewakoof(?:\.com)?|lenskart(?:\.com)?|zivame(?:\.com)?|clovia(?:\.com)?|limeroad(?:\.com)?|shopclues(?:\.com)?|paytm\s*mall|decathlon(?:\.in)?|pharmeasy(?:\.in)?|1mg(?:\.com)?|alibaba(?:\.com)?|aliexpress(?:\.com)?|ebay(?:\.com)?|etsy(?:\.com)?|amazon\s*fresh|flipkart\s*grocery)\b/gi,
+  /\b(?:amazon\.in|amazon\.com|amazon|flipkart\.com|flipkart|meesho\.com|meesho|myntra\.com|myntra|ajio\.com|ajio|nykaa(?:fashion)?\.com|nykaa|snapdeal\.com|snapdeal|shopsy\.in|shopsy|jiomart\.com|jiomart|tatacliq\.com|tatacliq|firstcry\.com|firstcry|bigbasket\.com|bigbasket|blinkit\.com|blinkit|zeptonow\.com|zepto|instamart|indiamart\.com|indiamart|tradeindia\.com|tradeindia|glowroad\.com|glowroad|udaan\.com|udaan|purplle\.com|purplle|shopclues\.com|shopclues|paytmmall\.com|paytmmall|alibaba\.com|alibaba|aliexpress\.com|aliexpress|ebay\.com|ebay|etsy\.com|etsy|limeroad|hopscotch|bewakoof)\b/gi,
+  /\b(?:online\s+shopping\s+india|best\s+prices\s+in\s+india|buy\s+online\s+in\s+india)\b/gi,
+];
+
+function stripExternalStoreNamesServer(text: string): string {
+  let clean = String(text || '');
+  for (const rx of EXTERNAL_STORE_PATTERNS) {
+    clean = clean.replace(rx, ' ');
+  }
+  return clean
+    .replace(/^[\s\-:|–—•,/]+|[\s\-:|–—•,/]+$/g, '')
+    .replace(/\s{2,}/g, ' ')
+    .replace(/\(\s*\)/g, '')
+    .trim();
+}
+
+function getSmartSizesServer(category: string, title: string): string[] {
+  const signal = `${category} ${title}`.toLowerCase();
+  if (/\b(shoe|sneaker|slipper|sandal|chappal|loafer|boot|heel|footwear|trainer|crocs|jutti|flip\s*flop)\b/.test(signal)) {
+    return ['UK 5 (39)', 'UK 6 (40)', 'UK 7 (41)', 'UK 8 (42)', 'UK 9 (43)', 'UK 10 (44)'];
+  }
+  if (category === 'Kids' || /\b(kid|kids|baby|child|children|toddler|boy|girl|frock|romper)\b/.test(signal)) {
+    return ['1-2 Years', '2-3 Years', '4-5 Years', '6-7 Years', '8-9 Years', '10-12 Years'];
+  }
+  if (category === 'Jeans' || /\b(jeans|denim|trouser|chinos)\b/.test(signal)) {
+    return ['28', '30', '32', '34', '36', '38', '40'];
+  }
+  if (['Men', 'Women', 'Shirt', 'Kurti', 'Night Wear', 'Winter', 'Fashion'].includes(category)) {
+    return ['S', 'M', 'L', 'XL', 'XXL', 'XXXL'];
+  }
+  if (category === 'Artificial') {
+    return ['Free Size', 'Adjustable Fit'];
+  }
+  if (category === 'Grocery') {
+    return ['250g', '500g', '1 Kg', '2 Kg', '5 Kg Pack'];
+  }
+  if (category === 'Beauty') {
+    return ['30 ml', '50 ml', '100 ml', '200 ml'];
+  }
+  if (category === 'Mobile & Laptops') {
+    return ['64 GB', '128 GB', '256 GB', '512 GB SSD'];
+  }
+  if (category === 'Electronics') {
+    return ['Standard Edition', 'Pro Edition'];
+  }
+  return ['Small (Compact)', 'Standard (Medium)', 'Large (Family Size)'];
+}
+
 function extractTitleFromUrlServer(rawUrl: string): string {
   if (!/^https?:\/\//i.test(rawUrl)) return '';
   try {
@@ -94,6 +144,7 @@ function extractTitleFromUrlServer(rawUrl: string): string {
       'p', 'pd', 'pn', 'prn', 'prid', 'pvid', 's', 'item', 'itm',
       'wholesale', 'ref', 'store', 'in', 'en', 'en_in', 'in-en',
       'com', 'www', 'shop', 'buy', 'detail', 'details', 'listing',
+      'mens', 'womens', 'kids', 'clothing', 'fashion', 'electronics',
     ]);
     const segments = parsed.pathname
       .split('/')
@@ -104,24 +155,27 @@ function extractTitleFromUrlServer(rawUrl: string): string {
         if (ignore.has(lower)) return false;
         if (/^b0[a-z0-9]{8}$/i.test(seg)) return false;
         if (/^itm[a-z0-9]+$/i.test(seg)) return false;
+        if (/^p-mp\d+$/i.test(seg)) return false;
         if (/^\d+$/.test(seg)) return false;
         if (/^[a-z0-9]{4,10}$/i.test(seg) && !seg.includes('-')) return false;
-        return seg.includes('-') || seg.includes('_') || seg.length >= 5;
+        return seg.includes('-') || seg.includes('_') || seg.length >= 6;
       });
     const best = segments.sort((a, b) => b.length - a.length)[0];
     if (best) {
-      const cleaned = best
-        .replace(/\.(html|php|htm)$/i, '')
-        .replace(/[-_]+/g, ' ')
-        .replace(/\b\d{5,}\b/g, '')
-        .replace(/\s+/g, ' ')
-        .trim();
-      if (cleaned.length >= 3) {
+      const cleaned = stripExternalStoreNamesServer(
+        best
+          .replace(/\.(html|php|htm)$/i, '')
+          .replace(/[-_]+/g, ' ')
+          .replace(/\b\d{5,}\b/g, '')
+          .replace(/\s+/g, ' ')
+          .trim()
+      );
+      if (cleaned.length >= 4) {
         return cleaned
           .split(/\s+/)
           .map((w) => w.charAt(0).toUpperCase() + w.slice(1).toLowerCase())
           .join(' ')
-          .slice(0, 90);
+          .slice(0, 140);
       }
     }
     const q =
@@ -130,7 +184,7 @@ function extractTitleFromUrlServer(rawUrl: string): string {
       parsed.searchParams.get('keywords') ||
       parsed.searchParams.get('title');
     if (q) {
-      return q.replace(/[+_-]+/g, ' ').trim().slice(0, 90);
+      return stripExternalStoreNamesServer(q.replace(/[+_-]+/g, ' ')).slice(0, 140);
     }
   } catch {
     // ignore malformed url
@@ -283,16 +337,19 @@ function parseHtmlString(html: string, targetUrl: string): ScrapedPageData {
       .replace(/\s+/g, ' ')
   ).slice(0, 3500);
 
+  const cleanTitle = stripExternalStoreNamesServer(pageTitle);
+  const cleanDescription = stripExternalStoreNamesServer(description);
+
   return {
-    fetchedOk: !blocked && (Boolean(pageTitle) || images.size > 0),
-    pageTitle: pageTitle.slice(0, 140),
-    description: description.slice(0, 600),
+    fetchedOk: !blocked && (Boolean(cleanTitle) || images.size > 0),
+    pageTitle: cleanTitle.slice(0, 160),
+    description: cleanDescription.slice(0, 1200),
     price,
     discountPercent,
     images: Array.from(images).slice(0, 6),
     sizes: Array.from(sizes).slice(0, 6),
     colors: Array.from(colors).slice(0, 6),
-    rawTextSnippet: strippedText,
+    rawTextSnippet: stripExternalStoreNamesServer(strippedText),
   };
 }
 
@@ -530,7 +587,7 @@ async function fetchRealProductPhotos(
 
 async function startServer() {
   const app = express();
-  app.use(express.json({ limit: '4mb' }));
+  app.use(express.json({ limit: '12mb' }));
 
   // Sync product details (Title, Category, Sizes, Colors, Prose, Price, Discount, 4+ Real Photos)
   app.post('/api/sync-product', async (req, res) => {
@@ -591,10 +648,9 @@ async function startServer() {
       const ai = getGeminiClient();
 
       let title =
-        scraped.pageTitle ||
-        clientScraped?.title ||
-        urlFallbackTitle ||
-        '';
+        stripExternalStoreNamesServer(
+          scraped.pageTitle || clientScraped?.title || urlFallbackTitle || ''
+        );
       const catSignal = `${title} ${trimmedUrl} ${trimmedText}`.toLowerCase();
       let category: string = 'Daily Essentials';
       if (/\b(mobile|smartphone|phone|iphone|samsung|redmi|realme|oneplus|laptop|macbook|tablet)\b/.test(catSignal)) {
@@ -625,29 +681,44 @@ async function startServer() {
         category = 'Home & Kitchen';
       } else if (/\b(serum|cream|trimmer|beauty|lipstick|shampoo)\b/.test(catSignal)) {
         category = 'Beauty';
-      } else if (/\b(shoe|sneaker|bag|backpack|tote|fashion|sunglass)\b/.test(catSignal)) {
+      } else if (/\b(shoe|sneaker|slipper|sandal|chappal|bag|backpack|tote|fashion|sunglass)\b/.test(catSignal)) {
         category = 'Fashion';
       }
-      let price: number | null = scraped.price ?? clientScraped?.price ?? null;
+      const rawTextPriceMatch = trimmedText.match(
+        /(?:₹|rs\.?|inr)\s*([\d,]+(?:\.\d{1,2})?)/i
+      );
+      const rawTextParsedPrice = rawTextPriceMatch
+        ? Math.round(Number(rawTextPriceMatch[1].replace(/,/g, '')))
+        : null;
+      let price: number | null =
+        scraped.price ??
+        clientScraped?.price ??
+        (rawTextParsedPrice && rawTextParsedPrice > 0 ? rawTextParsedPrice : null);
       let discountPercent: number | null =
         scraped.discountPercent ?? clientScraped?.discountPercent ?? null;
       let sizes: string[] =
         scraped.sizes.length > 0 ? scraped.sizes : clientScraped?.sizes || [];
       let colors: string[] =
         scraped.colors.length > 0 ? scraped.colors : clientScraped?.colors || [];
-      let prose = scraped.description || clientScraped?.description || '';
+      let prose = stripExternalStoreNamesServer(
+        scraped.description || clientScraped?.description || ''
+      );
       let photoQueries: string[] = [];
 
       if (ai) {
         try {
           const prompt = [
-            `Extract and structure e-commerce product details from the URL and scraped page data below for an Indian shopping app named HomeShop.`,
-            `Even if scraping was blocked, infer the exact realistic product Title, Category, Price in INR, sizes, colors, and persuasive 2-3 sentence product Prose from the URL slug, keywords, and domain.`,
-            `Category MUST be strictly one of: ${VALID_CATEGORIES.join(', ')}.`,
-            `Also provide 2 concise English photography search queries in photo_queries to find real studio photos (never cartoon).`,
+            `Extract and enrich e-commerce product details from the URL and scraped page data below for HomeShop.`,
+            `STRICT RULES:`,
+            `1. "title" MUST be the FULL descriptive product title (6 to 14 words including product type, material/feature, fit/spec) — NEVER collapse the title to just the category name like "Shirt" or "Kids".`,
+            `2. NEVER mention any external shopping site or app name (never write Amazon, Flipkart, Meesho, Myntra, Ajio, Nykaa, Snapdeal, Shopsy, etc.) anywhere in "title" or "prose".`,
+            `3. "prose" MUST be a deep, detailed 4-5 sentence product description covering build quality, materials, dimensions/fit, daily usage benefits, care notes, Cash on Delivery, 7 Days Easy Return, and 15%-25% Extra Discount by This App.`,
+            `4. "category" MUST strictly be one of: ${VALID_CATEGORIES.join(', ')}.`,
+            `5. Choose category-realistic sizes: Kids in Years (e.g. 2-3 Years, 4-5 Years), Shoes/Slippers in UK numeric (UK 6, UK 7, UK 8), Adult clothes in S/M/L/XL/XXL, Jeans in 28/30/32/34/36, Beauty in ml, Grocery in g/Kg, Mobiles/Laptops in GB/SSD.`,
+            `6. Provide realistic INR supplier price if missing and 2 concise English studio photo search queries in "photo_queries" (never cartoons).`,
             `URL: ${trimmedUrl || 'N/A'}`,
             `URL Slug Title Hint: ${urlFallbackTitle || 'N/A'}`,
-            `User Share Text: ${trimmedText || 'N/A'}`,
+            `User Share Text: ${stripExternalStoreNamesServer(trimmedText) || 'N/A'}`,
             `Scraped Title: ${scraped.pageTitle || clientScraped?.title || 'N/A'}`,
             `Scraped Description: ${scraped.description || clientScraped?.description || 'N/A'}`,
             `Scraped Price: ${price ?? 'N/A'}`,
@@ -683,7 +754,10 @@ async function startServer() {
           if (rawJson) {
             const parsed = JSON.parse(rawJson);
             if (typeof parsed.title === 'string' && parsed.title.trim()) {
-              title = parsed.title.trim();
+              const cleanedAiTitle = stripExternalStoreNamesServer(parsed.title);
+              if (cleanedAiTitle.length >= 4) {
+                title = cleanedAiTitle;
+              }
             }
             if (
               typeof parsed.category === 'string' &&
@@ -693,7 +767,8 @@ async function startServer() {
             }
             if (
               typeof parsed.supplier_base_price === 'number' &&
-              parsed.supplier_base_price > 0
+              parsed.supplier_base_price > 0 &&
+              !price
             ) {
               price = Math.round(parsed.supplier_base_price);
             }
@@ -717,7 +792,7 @@ async function startServer() {
                 .slice(0, 6);
             }
             if (typeof parsed.prose === 'string' && parsed.prose.trim()) {
-              prose = parsed.prose.trim();
+              prose = stripExternalStoreNamesServer(parsed.prose);
             }
             if (Array.isArray(parsed.photo_queries)) {
               photoQueries = parsed.photo_queries
@@ -731,12 +806,38 @@ async function startServer() {
         }
       }
 
-      if (!title) {
-        title = urlFallbackTitle || 'Verified Quality Shopping Product';
+      // Guard against title accidentally collapsing to just a bare category name
+      const isTitleJustCategory =
+        !title ||
+        title.trim().toLowerCase() === category.toLowerCase() ||
+        title.trim().split(/\s+/).length < 2;
+      if (isTitleJustCategory) {
+        if (urlFallbackTitle && urlFallbackTitle.split(/\s+/).length >= 2) {
+          title = urlFallbackTitle;
+        } else {
+          title = `Premium ${category} Signature Collection Item`;
+        }
       }
-      if (!prose) {
-        prose = `${title} featuring durable build quality, modern finish, Cash on Delivery availability, and 7 Days Easy Return protection on HomeShop.`;
+      title = stripExternalStoreNamesServer(title);
+
+      if (sizes.length === 0) {
+        sizes = getSmartSizesServer(category, title);
       }
+      if (colors.length === 0) {
+        colors = ['Royal Navy', 'Sunset Orange', 'Jet Black', 'Emerald'];
+      }
+      if (!prose || prose.length < 90) {
+        prose = `${title} is crafted with reliable everyday materials and verified HomeShop quality inspection for long-lasting comfort and performance. Ideal for daily and festive use, this ${category} essential includes neat finishing, verified colour options (${colors.slice(0, 3).join(', ')}), and tailored sizing (${sizes.slice(0, 3).join(', ')}). Enjoy 15%–25% Extra Discount by This App along with Cash on Delivery, 7 Days Easy Return Policy, Superfast Refund, and 24x7 Customer Support.`;
+      } else {
+        prose = stripExternalStoreNamesServer(prose);
+      }
+
+      // Compute source price + 44% markup for external shopping site links
+      const rawSourcePrice = price;
+      const priceWith44Percent =
+        rawSourcePrice && rawSourcePrice > 0
+          ? Math.round(rawSourcePrice * 1.44)
+          : null;
 
       const mergedScrapedImages = Array.from(
         new Set([...(clientScraped?.images || []), ...scraped.images])
@@ -768,7 +869,9 @@ async function startServer() {
         scrapedPage: scraped.fetchedOk || hasUsefulClientScrape,
         title,
         category,
-        supplier_base_price: price,
+        raw_source_price: rawSourcePrice,
+        supplier_base_price: priceWith44Percent,
+        markup_44_applied: Boolean(priceWith44Percent),
         discount_percent: discountPercent,
         sizes,
         colors,
@@ -817,6 +920,260 @@ async function startServer() {
       console.error('/api/generate-product-images error:', error);
       res.status(500).json({ error: 'Failed to generate product images.' });
     }
+  });
+
+  // Gemini Vision Endpoint: Analyze uploaded manual product photo -> auto-generate Full Title, Category, Deep Description, Smart Sizes, Colors & Price
+  app.post('/api/analyze-product-image', async (req, res) => {
+    try {
+      const { imageDataUrl = '', hintCategory = '' } = req.body as {
+        imageDataUrl?: string;
+        hintCategory?: string;
+      };
+
+      if (!imageDataUrl || !imageDataUrl.startsWith('data:image/')) {
+        res.status(400).json({ error: 'Valid base64 imageDataUrl is required.' });
+        return;
+      }
+
+      const match = imageDataUrl.match(/^data:(image\/[a-zA-Z0-9.+-]+);base64,(.+)$/);
+      if (!match) {
+        res.status(400).json({ error: 'Invalid data URI image format.' });
+        return;
+      }
+      const [, mimeType, base64Data] = match;
+
+      const ai = getGeminiClient();
+      const fallbackCat =
+        (VALID_CATEGORIES as readonly string[]).includes(hintCategory)
+          ? hintCategory
+          : 'Fashion';
+
+      if (!ai) {
+        res.json({
+          analyzedByAi: false,
+          title: `Signature ${fallbackCat} Studio Collection Item`,
+          category: fallbackCat,
+          description: `Carefully inspected ${fallbackCat} item with durable finishing, attractive colour tones, and comfortable everyday design. Ready for fast dispatch with 15%–25% Extra Discount by This App, Cash on Delivery, 7 Days Easy Return Policy, Superfast Refund, and 24x7 Customer Support.`,
+          sizes: getSmartSizesServer(fallbackCat, fallbackCat),
+          colors: ['Royal Navy', 'Sunset Orange', 'Jet Black', 'Emerald'],
+          estimated_price: 599,
+        });
+        return;
+      }
+
+      let parsed: Record<string, unknown> = {};
+      let usedGemini = false;
+      try {
+        const visionPromise = ai.models.generateContent({
+          model: 'gemini-4-hydrogen',
+          contents: {
+            parts: [
+              {
+                inlineData: {
+                  mimeType,
+                  data: base64Data,
+                },
+              },
+              {
+                text: [
+                  `Inspect this uploaded product photograph carefully for an Indian online shopping catalog (HomeShop).`,
+                  `Generate accurate e-commerce listing fields:`,
+                  `1. "title": FULL descriptive product title (6 to 14 words describing material, style, color, fit/product type — NEVER just a single category word).`,
+                  `2. "category": MUST strictly be one of: ${VALID_CATEGORIES.join(', ')}.`,
+                  `3. "description": Deep, rich 4-5 sentence product description detailing visible craftsmanship, material, styling/utility, care tips, fit guide, Cash on Delivery, 7 Days Easy Return, Superfast Refund, and 15%-25% Extra Discount by This App. NEVER mention Amazon, Flipkart, Meesho, Myntra, Ajio, or any external site.`,
+                  `4. "sizes": Category-appropriate size list (Kids in Years like "2-3 Years", Shoes/Slippers in UK numeric like "UK 7 (41)", Adult clothes in S/M/L/XL/XXL, Jeans in 28/30/32/34/36, Beauty in ml, Grocery in g/Kg).`,
+                  `5. "colors": Visible colour(s) + complementary options (2-4 values).`,
+                  `6. "estimated_price": Realistic Indian retail price in INR (integer).`,
+                ].join('\n'),
+              },
+            ],
+          },
+          config: {
+            responseMimeType: 'application/json',
+            responseSchema: {
+              type: Type.OBJECT,
+              properties: {
+                title: { type: Type.STRING },
+                category: { type: Type.STRING },
+                description: { type: Type.STRING },
+                sizes: { type: Type.ARRAY, items: { type: Type.STRING } },
+                colors: { type: Type.ARRAY, items: { type: Type.STRING } },
+                estimated_price: { type: Type.NUMBER },
+              },
+              required: ['title', 'category', 'description', 'sizes', 'colors', 'estimated_price'],
+            },
+          },
+        });
+        const timeoutPromise = new Promise<never>((_, reject) =>
+          setTimeout(() => reject(new Error('Gemini vision timeout')), 10000)
+        );
+        const geminiRes = await Promise.race([visionPromise, timeoutPromise]);
+        parsed = geminiRes.text ? (JSON.parse(geminiRes.text) as Record<string, unknown>) : {};
+        usedGemini = true;
+      } catch (visionErr) {
+        console.warn('Gemini vision fallback used:', visionErr);
+      }
+
+      const finalCategory =
+        typeof parsed.category === 'string' &&
+        (VALID_CATEGORIES as readonly string[]).includes(parsed.category)
+          ? parsed.category
+          : fallbackCat;
+      const finalTitle = stripExternalStoreNamesServer(
+        typeof parsed.title === 'string' && parsed.title.trim().split(/\s+/).length >= 2
+          ? parsed.title
+          : `Signature ${finalCategory} Quality Collection Product`
+      );
+      const finalSizes =
+        Array.isArray(parsed.sizes) && parsed.sizes.length > 0
+          ? parsed.sizes.map((s: unknown) => String(s).trim()).filter(Boolean).slice(0, 6)
+          : getSmartSizesServer(finalCategory, finalTitle);
+      const finalColors =
+        Array.isArray(parsed.colors) && parsed.colors.length > 0
+          ? parsed.colors.map((c: unknown) => String(c).trim()).filter(Boolean).slice(0, 5)
+          : ['Royal Navy', 'Sunset Orange', 'Jet Black'];
+      const finalDesc = stripExternalStoreNamesServer(
+        typeof parsed.description === 'string' && parsed.description.trim()
+          ? parsed.description
+          : `${finalTitle} — Carefully inspected ${finalCategory} essential crafted with durable finishing, attractive colour options (${finalColors.slice(0, 3).join(', ')}), and tailored sizing (${finalSizes.slice(0, 3).join(', ')}). Includes 15%–25% Extra Discount by This App along with Cash on Delivery, 7 Days Easy Return Policy, Superfast Refund, and 24x7 Customer Support.`
+      );
+      const estPrice =
+        typeof parsed.estimated_price === 'number' && parsed.estimated_price > 40
+          ? Math.round(parsed.estimated_price)
+          : 599;
+
+      res.json({
+        analyzedByAi: usedGemini,
+        title: finalTitle,
+        category: finalCategory,
+        description: finalDesc,
+        sizes: finalSizes,
+        colors: finalColors,
+        estimatedPrice: estPrice,
+        estimated_price: estPrice,
+      });
+    } catch (error) {
+      console.error('/api/analyze-product-image error:', error);
+      res.status(500).json({ error: 'Unable to analyze uploaded product image.' });
+    }
+  });
+
+  // Reliable Location Auto-Detect Endpoint (GPS reverse-geocode + IP geolocation fallback)
+  app.get('/api/detect-location', async (req, res) => {
+    const lat = Number(req.query.lat);
+    const lon = Number(req.query.lon);
+
+    if (Number.isFinite(lat) && Number.isFinite(lon) && Math.abs(lat) <= 90 && Math.abs(lon) <= 180) {
+      try {
+        const controller = new AbortController();
+        const timer = setTimeout(() => controller.abort(), 5000);
+        const geoResp = await fetch(
+          `https://nominatim.openstreetmap.org/reverse?format=jsonv2&lat=${lat}&lon=${lon}&accept-language=en`,
+          {
+            signal: controller.signal,
+            headers: {
+              'User-Agent': 'HomeShopIndiaApp/1.0 (support@homeshop.local)',
+              Accept: 'application/json',
+            },
+          }
+        );
+        clearTimeout(timer);
+        if (geoResp.ok) {
+          const geoJson = (await geoResp.json()) as {
+            address?: {
+              city?: string;
+              town?: string;
+              village?: string;
+              suburb?: string;
+              county?: string;
+              state_district?: string;
+              state?: string;
+              postcode?: string;
+            };
+          };
+          const a = geoJson.address || {};
+          const city = a.city || a.town || a.village || a.suburb || a.county || '';
+          const state = a.state || '';
+          const district = a.state_district || a.county || city;
+          const label = [city, state].filter(Boolean).join(', ');
+          if (label) {
+            res.json({
+              ok: true,
+              source: 'gps-reverse',
+              location: label,
+              city,
+              district,
+              state,
+              pincode: a.postcode || '',
+            });
+            return;
+          }
+        }
+      } catch {
+        // Fall through to IP geolocation
+      }
+    }
+
+    // IP-based fallback using client IP header if present
+    const forwarded = String(req.headers['x-forwarded-for'] || '').split(',')[0].trim();
+    const ipParam =
+      forwarded && forwarded !== '127.0.0.1' && forwarded !== '::1'
+        ? encodeURIComponent(forwarded)
+        : '';
+
+    const providers = [
+      ipParam ? `https://ipwho.is/${ipParam}` : 'https://ipwho.is/',
+      ipParam ? `https://ipapi.co/${ipParam}/json/` : 'https://ipapi.co/json/',
+    ];
+
+    for (const url of providers) {
+      try {
+        const controller = new AbortController();
+        const timer = setTimeout(() => controller.abort(), 4500);
+        const resp = await fetch(url, {
+          signal: controller.signal,
+          headers: { 'User-Agent': 'HomeShopIndiaApp/1.0' },
+        });
+        clearTimeout(timer);
+        if (!resp.ok) continue;
+        const data = (await resp.json()) as {
+          success?: boolean;
+          city?: string;
+          region?: string;
+          regionName?: string;
+          postal?: string;
+          zip?: string;
+        };
+        if (data.success === false) continue;
+        const city = data.city || '';
+        const state = data.region || data.regionName || '';
+        const label = [city, state].filter(Boolean).join(', ');
+        if (label) {
+          res.json({
+            ok: true,
+            source: 'ip-geo',
+            location: label,
+            city,
+            district: city,
+            state,
+            pincode: data.postal || data.zip || '',
+          });
+          return;
+        }
+      } catch {
+        // try next provider
+      }
+    }
+
+    res.json({
+      ok: true,
+      source: 'default-india',
+      location: 'Darbhanga, Bihar',
+      city: 'Darbhanga',
+      district: 'Darbhanga',
+      state: 'Bihar',
+      pincode: '846004',
+    });
   });
 
   const isProd = process.env.NODE_ENV === 'production';

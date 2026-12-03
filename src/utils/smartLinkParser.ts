@@ -1,10 +1,16 @@
 import { ProductCategory } from '../types';
+import {
+  getSmartSizeOptionsForProduct,
+  stripExternalStoreNames,
+} from './pricing';
 import { ensureFourProductImages, getDefaultVariantsForCategory } from './storage';
 
 export interface ParsedShareResult {
   title: string;
   category: Exclude<ProductCategory, 'All'>;
+  raw_source_price?: number | null;
   supplier_base_price: number | null;
+  markup_44_applied?: boolean;
   discount_percent?: number | null;
   product_link: string;
   suggested_image_url: string;
@@ -136,14 +142,16 @@ function extractTitleFromUrl(rawUrl: string): string {
 
     const bestSlug = candidates.sort((a, b) => b.length - a.length)[0];
     if (bestSlug) {
-      const cleaned = bestSlug
-        .replace(/\.(html|php|htm)$/i, '')
-        .replace(/[-_]+/g, ' ')
-        .replace(/\b\d{5,}\b/g, '')
-        .replace(/\s+/g, ' ')
-        .trim();
-      if (cleaned.length >= 3) {
-        return toTitleCase(cleaned).slice(0, 85);
+      const cleaned = stripExternalStoreNames(
+        bestSlug
+          .replace(/\.(html|php|htm)$/i, '')
+          .replace(/[-_]+/g, ' ')
+          .replace(/\b\d{5,}\b/g, '')
+          .replace(/\s+/g, ' ')
+          .trim()
+      );
+      if (cleaned.length >= 4) {
+        return toTitleCase(cleaned).slice(0, 140);
       }
     }
 
@@ -152,7 +160,7 @@ function extractTitleFromUrl(rawUrl: string): string {
       parsed.searchParams.get('q') ||
       parsed.searchParams.get('title');
     if (q) {
-      return toTitleCase(q.replace(/[+_-]+/g, ' ')).slice(0, 85);
+      return toTitleCase(stripExternalStoreNames(q.replace(/[+_-]+/g, ' '))).slice(0, 140);
     }
   } catch {
     // Ignore malformed URL
@@ -166,12 +174,14 @@ function extractTitleFromShareText(text: string, urlToRemove: string): string {
     working = working.replace(urlToRemove, ' ');
   }
 
-  working = working
-    .replace(/(?:₹|rs\.?|inr)\s*[\d,]+(?:\.\d{1,2})?/gi, ' ')
-    .replace(
-      /\b(check this out|check out|limited time deal|deal of the day|price|only|at just|at|buy now|shop now|order now|mrp|off|discount|link)\b[:\-–]*/gi,
-      ' '
-    );
+  working = stripExternalStoreNames(
+    working
+      .replace(/(?:₹|rs\.?|inr)\s*[\d,]+(?:\.\d{1,2})?/gi, ' ')
+      .replace(
+        /\b(check this out|check out|limited time deal|deal of the day|price|only|at just|at|buy now|shop now|order now|mrp|off|discount|link)\b[:\-–]*/gi,
+        ' '
+      )
+  );
 
   const lines = working
     .split(/\r?\n/)
@@ -180,24 +190,28 @@ function extractTitleFromShareText(text: string, urlToRemove: string): string {
 
   if (lines.length === 0) return '';
 
-  const candidate = lines[0].replace(/\s+/g, ' ').trim();
-  return candidate.length >= 4 ? toTitleCase(candidate).slice(0, 90) : '';
+  const candidate = stripExternalStoreNames(lines[0].replace(/\s+/g, ' ').trim());
+  return candidate.length >= 4 ? toTitleCase(candidate).slice(0, 140) : '';
 }
 
 function extractSizesFromText(
   text: string,
-  category: Exclude<ProductCategory, 'All'>
+  category: Exclude<ProductCategory, 'All'>,
+  title = ''
 ): string[] {
+  const smartDefaults = getSmartSizeOptionsForProduct(category, title);
   const found: string[] = [];
-  const sizeTokens = text.match(/\b(XXS|XS|S|M|L|XL|XXL|3XL|28|30|32|34|36|38|UK\s*\d{1,2}|\d{1,3}\s*ml|\d\.\d\s*L|\d-\dY)\b/gi);
+  const sizeTokens = text.match(
+    /\b(XXS|XS|S|M|L|XL|XXL|3XL|XXXL|28|30|32|34|36|38|40|UK\s*\d{1,2}|\d{1,3}\s*ml|\d\.\d\s*L|\d-\d\s*Y(?:ears?)?)\b/gi
+  );
   if (sizeTokens) {
     for (const s of sizeTokens) {
       const clean = s.toUpperCase().replace(/\s+/g, ' ');
       if (!found.includes(clean)) found.push(clean);
     }
   }
-  if (found.length >= 2) return found.slice(0, 5);
-  return getDefaultVariantsForCategory(category).sizes;
+  if (found.length >= 2) return found.slice(0, 6);
+  return smartDefaults;
 }
 
 function extractColorsFromText(
@@ -314,24 +328,43 @@ export function parseSmartShareInput(rawInput: string): ParsedShareResult {
 
   const urlTitle = extractedUrl ? extractTitleFromUrl(extractedUrl) : '';
   const textTitle = extractTitleFromShareText(input, extractedUrl);
-  const finalTitle =
-    textTitle.length >= 4
+  let finalTitle = stripExternalStoreNames(
+    textTitle.length >= 5 && textTitle.split(/\s+/).length >= 2
       ? textTitle
-      : urlTitle || 'Trending Wholesale Product';
+      : urlTitle || textTitle || 'Trending Signature Collection Product'
+  );
 
   const combinedSignal = `${finalTitle} ${extractedUrl} ${input}`;
   const detected = detectCategoryAndImage(combinedSignal);
+  if (
+    !finalTitle ||
+    finalTitle.toLowerCase() === detected.category.toLowerCase() ||
+    finalTitle.split(/\s+/).length < 2
+  ) {
+    finalTitle =
+      urlTitle && urlTitle.split(/\s+/).length >= 2
+        ? urlTitle
+        : `Premium ${detected.category} Signature Collection`;
+  }
+
   const platform = extractedUrl ? detectPlatform(extractedUrl) : 'Share Text';
-  const sizes = extractSizesFromText(combinedSignal, detected.category);
+  const sizes = extractSizesFromText(combinedSignal, detected.category, finalTitle);
   const colors = extractColorsFromText(combinedSignal, detected.category);
   const images = ensureFourProductImages(detected.image, [], detected.image);
 
-  const prose = `${finalTitle} sourced via ${platform}. Available in ${sizes.join(', ')} sizes and ${colors.join(', ')} color finishes. Verified quality with HomeShop 4%–8% extra app discount and priority dispatch.`;
+  const priceWith44 =
+    extractedPrice && extractedPrice > 0
+      ? Math.round(extractedPrice * 1.44)
+      : null;
+
+  const prose = `${finalTitle} is carefully designed for everyday comfort, reliable performance, and modern styling in our ${detected.category} collection. Crafted with durable quality materials and neat finishing, it is available in ${sizes.join(', ')} size options and ${colors.join(', ')} colour tones. Ideal for regular wear, gifting, and daily household convenience with easy maintenance. Backed by 15%–25% Extra Discount by This App, Cash on Delivery, 7 Days Easy Return Policy, Superfast Refund, and 24x7 Customer Support.`;
 
   return {
     title: finalTitle,
     category: detected.category,
-    supplier_base_price: extractedPrice,
+    raw_source_price: extractedPrice,
+    supplier_base_price: priceWith44,
+    markup_44_applied: Boolean(priceWith44),
     product_link: extractedUrl,
     suggested_image_url: detected.image,
     images,
@@ -413,7 +446,7 @@ export async function fetchAndExtractViaCorsProxy(
       doc.querySelector('meta[name="twitter:title"]')?.getAttribute('content') ||
       doc.querySelector('title')?.textContent ||
       '';
-    let title = decodeHtml(ogTitle).slice(0, 140);
+    let title = stripExternalStoreNames(decodeHtml(ogTitle)).slice(0, 160);
 
     const ogDesc =
       doc
@@ -421,7 +454,7 @@ export async function fetchAndExtractViaCorsProxy(
         ?.getAttribute('content') ||
       doc.querySelector('meta[name="description"]')?.getAttribute('content') ||
       '';
-    let description = decodeHtml(ogDesc).slice(0, 500);
+    let description = stripExternalStoreNames(decodeHtml(ogDesc)).slice(0, 1200);
 
     let price: number | null = null;
     const priceMeta =
@@ -559,8 +592,8 @@ export async function fetchAndExtractViaCorsProxy(
 
     return {
       fetchedOk: !isBlockedPage && (Boolean(title) || images.size > 0),
-      title: isBlockedPage ? '' : title,
-      description,
+      title: isBlockedPage ? '' : stripExternalStoreNames(title),
+      description: stripExternalStoreNames(description),
       price,
       discountPercent,
       images: Array.from(images).slice(0, 6),

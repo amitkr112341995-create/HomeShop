@@ -7,6 +7,10 @@ import {
   ProductCategory,
   UserProfile,
 } from '../types';
+import {
+  getSmartSizeOptionsForProduct,
+  stripExternalStoreNames,
+} from './pricing';
 
 const KEYS = {
   PRODUCTS: 'homeshop_products_v1',
@@ -48,17 +52,19 @@ const DEMO_PRODUCT_IDS = new Set([
 ]);
 
 export function getDefaultVariantsForCategory(
-  category: Exclude<ProductCategory, 'All'>
+  category: Exclude<ProductCategory, 'All'>,
+  title = ''
 ): { sizes: string[]; colors: string[] } {
+  const sizes = getSmartSizeOptionsForProduct(category, title);
   switch (category) {
     case 'Kids':
       return {
-        sizes: ['2-3Y', '4-5Y', '6-7Y', '8-9Y'],
+        sizes,
         colors: ['Tangerine Orange', 'Sky Blue', 'Sunny Yellow', 'Royal Navy'],
       };
     case 'Jeans':
       return {
-        sizes: ['28', '30', '32', '34', '36'],
+        sizes,
         colors: ['Indigo Blue', 'Ice Wash', 'Jet Black', 'Charcoal'],
       };
     case 'Men':
@@ -68,42 +74,42 @@ export function getDefaultVariantsForCategory(
     case 'Night Wear':
     case 'Winter':
       return {
-        sizes: ['S', 'M', 'L', 'XL', 'XXL'],
+        sizes,
         colors: ['Royal Navy', 'Sunset Orange', 'Emerald', 'Rose Pink'],
       };
     case 'Fashion':
       return {
-        sizes: ['Free Size', 'M', 'L'],
+        sizes,
         colors: ['Sunset Tan', 'Midnight Navy', 'Crimson', 'Ivory'],
       };
     case 'Artificial':
       return {
-        sizes: ['Free Size'],
+        sizes,
         colors: ['24K Gold Polish', 'Rose Gold', 'Kundan Ruby', 'Emerald'],
       };
     case 'Grocery':
       return {
-        sizes: ['500g', '1kg', '2kg', '5kg Family Pack'],
+        sizes,
         colors: ['Fresh Organic', 'Classic Pack'],
       };
     case 'Mobile & Laptops':
       return {
-        sizes: ['64GB', '128GB', '256GB', '512GB SSD'],
+        sizes,
         colors: ['Midnight Black', 'Titanium Silver', 'Sky Blue', 'Forest Green'],
       };
     case 'Electronics':
       return {
-        sizes: ['Standard'],
+        sizes,
         colors: ['Midnight Navy', 'Fiery Orange', 'Arctic White', 'Graphite'],
       };
     case 'Beauty':
       return {
-        sizes: ['30ml', '50ml', '100ml'],
+        sizes,
         colors: ['Amber Glow', 'Vitamin Gold', 'Rose Tint', 'Pure Clear'],
       };
     default:
       return {
-        sizes: ['Standard', 'Family Pack'],
+        sizes,
         colors: ['Royal Navy', 'Tangerine', 'Emerald Teal', 'Pearl White'],
       };
   }
@@ -161,29 +167,44 @@ export function ensureFourProductImages(
 }
 
 export function enrichProduct(product: Product): Product {
-  const defaults = getDefaultVariantsForCategory(product.category);
+  const cleanTitle =
+    stripExternalStoreNames(product.title) || `${product.category} Signature Collection`;
+  const defaults = getDefaultVariantsForCategory(product.category, cleanTitle);
   const images = ensureFourProductImages(
     product.image_url,
     product.images,
     product.image_url.startsWith('svg:') ? product.image_url : 'svg:organizer'
   );
-  const sizes =
-    product.sizes && product.sizes.length > 0 ? product.sizes : defaults.sizes;
+  const hasGenericOnly =
+    !product.sizes ||
+    product.sizes.length === 0 ||
+    (product.sizes.length === 1 && product.sizes[0] === 'Standard');
+  const sizes = hasGenericOnly ? defaults.sizes : product.sizes!;
   const colors =
     product.colors && product.colors.length > 0
       ? product.colors
       : defaults.colors;
-  const prose =
+
+  const rawProse =
     product.prose ||
-    `${product.description} Crafted for everyday durability and style with verified HomeShop quality checks and extra 4%–8% instant app discount.`;
+    product.description ||
+    `${cleanTitle} is crafted for durable everyday performance, smart design, and verified quality checks.`;
+  const cleanProse = stripExternalStoreNames(rawProse);
+  const cleanDescription = stripExternalStoreNames(product.description || cleanProse);
+  const finalProse =
+    cleanProse.length >= 110
+      ? cleanProse
+      : `${cleanProse} Verified for comfortable fit and lasting durability with 15%–25% Extra Discount by This App, Cash on Delivery, 7 Days Easy Return Policy, Superfast Refund, and 24x7 Customer Support.`;
 
   return {
     ...product,
+    title: cleanTitle,
+    description: cleanDescription,
     image_url: images[0] || product.image_url,
     images,
     sizes,
     colors,
-    prose,
+    prose: finalProse,
   };
 }
 

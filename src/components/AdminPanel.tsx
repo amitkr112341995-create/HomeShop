@@ -1,4 +1,4 @@
-import React, { useMemo, useState } from 'react';
+import React, { useMemo, useRef, useState } from 'react';
 import * as XLSX from 'xlsx';
 import {
   AlertCircle,
@@ -37,8 +37,10 @@ import {
   calculateListingPrice,
   formatINR,
   getAppDiscountPercent,
+  getSmartSizeOptionsForProduct,
   maskAccountNumber,
   maskUpiId,
+  stripExternalStoreNames,
 } from '../utils/pricing';
 import { ParsedShareResult } from '../utils/smartLinkParser';
 import { ensureFourProductImages, storage } from '../utils/storage';
@@ -156,13 +158,20 @@ export const AdminPanel: React.FC<AdminPanelProps> = ({
     'Royal Navy, Sunset Orange, Emerald, Black'
   );
   const [supplierPrice, setSupplierPrice] = useState('750');
+  const [rawSourcePriceHint, setRawSourcePriceHint] = useState<number | null>(null);
   const [productLink, setProductLink] = useState('');
   const [stockQty, setStockQty] = useState('40');
   const [description, setDescription] = useState('');
   const [isGeneratingAiImgs, setIsGeneratingAiImgs] = useState(false);
+  const [isAnalyzingImage, setIsAnalyzingImage] = useState(false);
   const [usedAiImages, setUsedAiImages] = useState(false);
   const [quickAddError, setQuickAddError] = useState('');
   const [quickAddSuccess, setQuickAddSuccess] = useState('');
+  const manualTouchRef = useRef({
+    title: false,
+    description: false,
+    price: false,
+  });
 
   // Bulk Upload State
   const [parsedRows, setParsedRows] = useState<ParsedBulkRow[]>([]);
@@ -257,13 +266,74 @@ export const AdminPanel: React.FC<AdminPanelProps> = ({
             reader.readAsDataURL(file);
           })
       )
-    ).then((urls) => {
+    ).then(async (urls) => {
       const valid = urls.filter(Boolean);
-      if (valid.length > 0) {
-        setImageUrl(valid[0]);
-        setGalleryImages(
-          ensureFourProductImages(valid[0], valid, imageUrl.startsWith('svg:') ? imageUrl : 'svg:organizer')
-        );
+      if (valid.length === 0) return;
+
+      setImageUrl(valid[0]);
+      setGalleryImages(
+        ensureFourProductImages(
+          valid[0],
+          valid,
+          imageUrl.startsWith('svg:') ? imageUrl : 'svg:organizer'
+        )
+      );
+
+      // Call AI Vision analyzer so manual image upload auto-fills Full Title, Category & Long Deep Description
+      setIsAnalyzingImage(true);
+      setQuickAddError('');
+      try {
+        const resp = await fetch('/api/analyze-product-image', {
+          method: 'POST',
+          headers: { 'Content-Type': 'application/json' },
+          body: JSON.stringify({
+            imageDataUrl: valid[0],
+            hintCategory: category,
+          }),
+        });
+        if (resp.ok) {
+          const aiData = (await resp.json()) as {
+            title?: string;
+            category?: Exclude<ProductCategory, 'All'>;
+            description?: string;
+            sizes?: string[];
+            colors?: string[];
+            estimatedPrice?: number;
+            estimated_price?: number;
+          };
+          if (aiData.category) {
+            setCategory(aiData.category);
+          }
+          if (aiData.title && (!manualTouchRef.current.title || title.trim().length < 5)) {
+            setTitle(stripExternalStoreNames(aiData.title));
+          }
+          if (aiData.description && (!manualTouchRef.current.description || !description.trim())) {
+            setDescription(stripExternalStoreNames(aiData.description));
+          }
+          if (aiData.sizes && aiData.sizes.length > 0) {
+            setSizesInput(aiData.sizes.join(', '));
+          }
+          if (aiData.colors && aiData.colors.length > 0) {
+            setColorsInput(aiData.colors.join(', '));
+          }
+          const aiPrice = aiData.estimatedPrice ?? aiData.estimated_price;
+          if (
+            aiPrice &&
+            aiPrice > 0 &&
+            !productLink.trim() &&
+            (!manualTouchRef.current.price || !supplierPrice || supplierPrice === '750')
+          ) {
+            setSupplierPrice(String(Math.round(aiPrice)));
+          }
+          setQuickAddSuccess(
+            'AI analyzed your uploaded photo and auto-filled Title, Category, Sizes, Price & Deep Description (editable manually)!'
+          );
+          window.setTimeout(() => setQuickAddSuccess(''), 4500);
+        }
+      } catch {
+        // Keep uploaded photo cleanly even if network call fails
+      } finally {
+        setIsAnalyzingImage(false);
       }
     });
   };
@@ -322,19 +392,24 @@ export const AdminPanel: React.FC<AdminPanelProps> = ({
     setCategory('Daily Essentials');
     setProductLink('');
     setSupplierPrice('');
+    setRawSourcePriceHint(null);
     setDescription('');
-    setSizesInput('Standard');
+    setSizesInput(getSmartSizeOptionsForProduct('Daily Essentials', '').join(', '));
     setColorsInput('Royal Navy, Sunset Orange, Black');
     setImageUrl('svg:organizer');
     setGalleryImages(ensureFourProductImages('svg:organizer'));
     setUsedAiImages(false);
     setQuickAddError('');
+    manualTouchRef.current = { title: false, description: false, price: false };
   };
 
   const handleSmartAutoFillResult = (parsed: ParsedShareResult) => {
-    setTitle(parsed.title || '');
-    setCategory(parsed.category || 'Daily Essentials');
+    const cleanT = stripExternalStoreNames(parsed.title || '');
+    const cat = parsed.category || 'Daily Essentials';
+    setTitle(cleanT);
+    setCategory(cat);
     setProductLink(parsed.product_link || '');
+    setRawSourcePriceHint(parsed.raw_source_price ?? null);
     setSupplierPrice(
       parsed.supplier_base_price && parsed.supplier_base_price > 0
         ? String(parsed.supplier_base_price)
@@ -343,14 +418,14 @@ export const AdminPanel: React.FC<AdminPanelProps> = ({
     setSizesInput(
       parsed.sizes && parsed.sizes.length > 0
         ? parsed.sizes.join(', ')
-        : 'Standard'
+        : getSmartSizeOptionsForProduct(cat, cleanT).join(', ')
     );
     setColorsInput(
       parsed.colors && parsed.colors.length > 0
         ? parsed.colors.join(', ')
         : 'Royal Navy, Sunset Orange'
     );
-    setDescription(parsed.prose || '');
+    setDescription(stripExternalStoreNames(parsed.prose || ''));
     const imgs = ensureFourProductImages(
       parsed.images?.[0] || parsed.suggested_image_url,
       parsed.images,
@@ -359,6 +434,7 @@ export const AdminPanel: React.FC<AdminPanelProps> = ({
     setImageUrl(imgs[0]);
     setGalleryImages(imgs);
     setUsedAiImages((parsed.aiGeneratedCount || 0) > 0);
+    manualTouchRef.current = { title: true, description: true, price: true };
   };
 
   const handlePasteSourceLink = async () => {
@@ -383,11 +459,7 @@ export const AdminPanel: React.FC<AdminPanelProps> = ({
       return;
     }
     if (!numericSupplierPrice || numericSupplierPrice <= 0) {
-      setQuickAddError('Please enter a valid Supplier Base Price (> ₹0).');
-      return;
-    }
-    if (!productLink.trim()) {
-      setQuickAddError('Please enter or paste the Source/Affiliate Product Link.');
+      setQuickAddError('Please enter a valid Product Amount (> ₹0).');
       return;
     }
 
@@ -399,30 +471,35 @@ export const AdminPanel: React.FC<AdminPanelProps> = ({
       .split(',')
       .map((c) => c.trim())
       .filter(Boolean);
+    const cleanTitle = stripExternalStoreNames(title.trim());
     const finalGallery = ensureFourProductImages(
       imageUrl.trim() || 'svg:kettle',
       galleryImages,
       imageUrl.startsWith('svg:') ? imageUrl : 'svg:kettle'
     );
-    const finalProse =
+    const cleanFinalProse = stripExternalStoreNames(
       description.trim() ||
-      `${title.trim()} — Curated ${category} essential with verified supplier quality and instant app discount.`;
+        `${cleanTitle} — Curated ${category} essential with verified quality finish, multiple size/colour options, and 15%–25% Extra Discount by This App.`
+    );
 
     const newProduct: Product = {
       id: `prod-${Date.now()}`,
-      title: title.trim(),
+      title: cleanTitle,
       category,
       image_url: finalGallery[0],
       images: finalGallery,
-      sizes: parsedSizes.length > 0 ? parsedSizes : ['Standard'],
+      sizes:
+        parsedSizes.length > 0
+          ? parsedSizes
+          : getSmartSizeOptionsForProduct(category, cleanTitle),
       colors: parsedColors.length > 0 ? parsedColors : ['Royal Navy', 'Sunset Orange'],
-      prose: finalProse,
+      prose: cleanFinalProse,
       supplier_base_price: Math.round(numericSupplierPrice),
-      product_link: productLink.trim(),
+      product_link: productLink.trim() || `https://homeshop.in/catalog/${Date.now()}`,
       stock_quantity: Math.max(1, Number(stockQty) || 25),
       rating: 4.8,
       reviews_count: 1,
-      description: finalProse,
+      description: cleanFinalProse,
       created_at: new Date().toISOString(),
       ai_generated_images: usedAiImages,
     };
@@ -430,10 +507,12 @@ export const AdminPanel: React.FC<AdminPanelProps> = ({
     onAddProduct(newProduct);
     setTitle('');
     setProductLink('');
+    setRawSourcePriceHint(null);
     setDescription('');
     setUsedAiImages(false);
+    manualTouchRef.current = { title: false, description: false, price: false };
     setQuickAddSuccess(
-      `"${newProduct.title}" published with ${finalGallery.length} photos, sizes & colours!`
+      `"${newProduct.title}" published with ${finalGallery.length} photos, smart sizes & colours!`
     );
     window.setTimeout(() => setQuickAddSuccess(''), 3500);
   };
@@ -722,7 +801,7 @@ export const AdminPanel: React.FC<AdminPanelProps> = ({
             {settings.resellerStoreName} — Command Center
           </h1>
           <p className="text-xs sm:text-sm text-white/75">
-            Retail Markup: +{settings.markupPercent}% · Customer Checkout Discount: 4%–8% OFF
+            Retail Markup: +{settings.markupPercent}% · Customer Storefront Discount: 15%–25% Extra by This App
           </p>
         </div>
 
@@ -835,15 +914,98 @@ export const AdminPanel: React.FC<AdminPanelProps> = ({
               onResetForm={resetQuickAddForm}
             />
 
+            {/* STEP 1 FOR MANUAL UPLOAD: Image Upload First -> AI Auto-Fills Title & Deep Description */}
+            <div className="p-4 rounded-2xl bg-indigo-50/50 border border-indigo-200 space-y-2.5">
+              <div className="flex flex-wrap items-center justify-between gap-2">
+                <label className="block text-xs font-extrabold text-navy-900">
+                  1. Upload Product Photo First (AI auto-fills Title &amp; Deep Description — or Edit Manually)
+                </label>
+                <button
+                  type="button"
+                  onClick={handleGenerateAiSimilarImages}
+                  disabled={isGeneratingAiImgs}
+                  className="px-3 py-1.5 rounded-xl bg-gradient-to-r from-violet-600 to-indigo-600 hover:brightness-110 text-white text-[11px] font-bold cursor-pointer disabled:opacity-60"
+                >
+                  {isGeneratingAiImgs
+                    ? 'Generating AI Photos...'
+                    : 'AI Similar 4 Photos'}
+                </button>
+              </div>
+              <div className="flex flex-col sm:flex-row gap-2.5">
+                <label className="h-11 px-4 rounded-xl bg-gradient-to-r from-navy-900 to-indigo-700 hover:brightness-110 text-white text-xs font-extrabold flex items-center justify-center gap-2 whitespace-nowrap cursor-pointer shadow-xs">
+                  <ImagePlus className="w-4 h-4" />
+                  <span>
+                    {isAnalyzingImage
+                      ? 'AI Reading Photo...'
+                      : 'Upload Photo (Auto-Fill by AI)'}
+                  </span>
+                  <input
+                    type="file"
+                    accept="image/*"
+                    multiple
+                    onChange={handleGalleryUpload}
+                    className="sr-only"
+                  />
+                </label>
+                <input
+                  type="text"
+                  value={imageUrl}
+                  onChange={(e) => {
+                    setImageUrl(e.target.value);
+                    setGalleryImages(ensureFourProductImages(e.target.value));
+                  }}
+                  placeholder="Or paste https://... image URL"
+                  className="flex-1 h-11 px-3.5 rounded-xl border border-slate-200 bg-white text-sm focus:border-orange-500 focus:outline-none"
+                />
+              </div>
+              {/* 4+ Gallery Thumbnail Preview */}
+              <div className="grid grid-cols-4 gap-2 pt-1">
+                {galleryImages.slice(0, 4).map((gImg, idx) => (
+                  <div
+                    key={idx}
+                    className="aspect-square rounded-xl overflow-hidden border border-orange-200 bg-white"
+                  >
+                    <ProductIllustration
+                      imageUrl={gImg}
+                      title={`Preview ${idx + 1}`}
+                      className="!p-1"
+                    />
+                  </div>
+                ))}
+              </div>
+              <div className="flex items-center gap-1.5 overflow-x-auto no-scrollbar pt-1">
+                {SVG_PRESET_KEYS.slice(0, 8).map((preset) => (
+                  <button
+                    key={preset.key}
+                    type="button"
+                    onClick={() => {
+                      setImageUrl(preset.key);
+                      setGalleryImages(ensureFourProductImages(preset.key));
+                    }}
+                    className={`px-2.5 py-1 rounded-lg text-[11px] font-medium whitespace-nowrap shrink-0 cursor-pointer ${
+                      imageUrl === preset.key
+                        ? 'bg-orange-500 text-white'
+                        : 'bg-white text-slate-600 hover:bg-orange-50 border border-slate-200'
+                    }`}
+                  >
+                    {preset.key}
+                  </button>
+                ))}
+              </div>
+            </div>
+
             <div className="space-y-2">
               <label className="block text-xs font-semibold text-slate-700">
-                Product Title
+                2. Full Product Title (No external store names)
               </label>
               <input
                 type="text"
                 value={title}
-                onChange={(e) => setTitle(e.target.value)}
-                placeholder="e.g. AeroBoil 1.8L Electric Kettle"
+                onChange={(e) => {
+                  manualTouchRef.current.title = e.target.value.trim().length > 0;
+                  setTitle(e.target.value);
+                }}
+                placeholder="Full descriptive product title (auto-filled from link or uploaded image)"
                 list="admin-title-suggestions"
                 className="w-full h-11 px-3.5 rounded-xl border border-slate-200 text-sm focus:border-orange-500 focus:outline-none"
               />
@@ -857,7 +1019,10 @@ export const AdminPanel: React.FC<AdminPanelProps> = ({
                   <button
                     key={hint}
                     type="button"
-                    onClick={() => setTitle(hint)}
+                    onClick={() => {
+                      manualTouchRef.current.title = true;
+                      setTitle(hint);
+                    }}
                     className="px-2.5 py-1 rounded-lg bg-slate-100 hover:bg-orange-50 text-[11px] font-medium text-slate-600 hover:text-orange-700 transition-colors cursor-pointer"
                   >
                     + {hint}
@@ -873,9 +1038,13 @@ export const AdminPanel: React.FC<AdminPanelProps> = ({
                 </label>
                 <select
                   value={category}
-                  onChange={(e) =>
-                    setCategory(e.target.value as Exclude<ProductCategory, 'All'>)
-                  }
+                  onChange={(e) => {
+                    const nextCat = e.target.value as Exclude<ProductCategory, 'All'>;
+                    setCategory(nextCat);
+                    setSizesInput(
+                      getSmartSizeOptionsForProduct(nextCat, title).join(', ')
+                    );
+                  }}
                   className="w-full h-11 px-3 rounded-xl border border-slate-200 bg-white text-sm focus:border-orange-500 focus:outline-none"
                 >
                   {PRODUCT_CATEGORIES.map((cat) => (
@@ -917,13 +1086,13 @@ export const AdminPanel: React.FC<AdminPanelProps> = ({
             <div className="grid grid-cols-1 sm:grid-cols-2 gap-4">
               <div>
                 <label className="block text-xs font-semibold text-slate-700 mb-1">
-                  Synced Sizes (comma separated)
+                  Category-Smart Sizes (comma separated)
                 </label>
                 <input
                   type="text"
                   value={sizesInput}
                   onChange={(e) => setSizesInput(e.target.value)}
-                  placeholder="S, M, L, XL"
+                  placeholder="Years for Kids, UK 5-10 for Shoes, S-XXXL for Apparel"
                   className="w-full h-11 px-3.5 rounded-xl border border-slate-200 text-sm focus:border-orange-500 focus:outline-none"
                 />
               </div>
@@ -941,100 +1110,39 @@ export const AdminPanel: React.FC<AdminPanelProps> = ({
               </div>
             </div>
 
-            <div className="space-y-2.5">
-              <div className="flex flex-wrap items-center justify-between gap-2">
-                <label className="block text-xs font-semibold text-slate-700">
-                  Product Images (Min 4 Photos — Synced, Phone Gallery, or AI Similar)
-                </label>
-                <button
-                  type="button"
-                  onClick={handleGenerateAiSimilarImages}
-                  disabled={isGeneratingAiImgs}
-                  className="px-3 py-1.5 rounded-xl bg-gradient-to-r from-violet-600 to-indigo-600 hover:brightness-110 text-white text-[11px] font-bold cursor-pointer disabled:opacity-60"
-                >
-                  {isGeneratingAiImgs
-                    ? 'Generating AI Photos...'
-                    : 'AI Similar 4 Photos'}
-                </button>
-              </div>
-              <div className="flex flex-col sm:flex-row gap-2.5">
-                <input
-                  type="text"
-                  value={imageUrl}
-                  onChange={(e) => {
-                    setImageUrl(e.target.value);
-                    setGalleryImages(ensureFourProductImages(e.target.value));
-                  }}
-                  placeholder="Paste https://... image URL or svg:kettle"
-                  className="flex-1 h-11 px-3.5 rounded-xl border border-slate-200 text-sm focus:border-orange-500 focus:outline-none"
-                />
-                <label className="h-11 px-4 rounded-xl bg-navy-900 hover:bg-navy-800 text-white text-xs font-semibold flex items-center justify-center gap-2 whitespace-nowrap cursor-pointer">
-                  <ImagePlus className="w-4 h-4" />
-                  <span>Gallery (Up to 4)</span>
-                  <input
-                    type="file"
-                    accept="image/*"
-                    multiple
-                    onChange={handleGalleryUpload}
-                    className="sr-only"
-                  />
-                </label>
-              </div>
-              {/* 4+ Gallery Thumbnail Preview */}
-              <div className="grid grid-cols-4 gap-2 pt-1">
-                {galleryImages.slice(0, 4).map((gImg, idx) => (
-                  <div
-                    key={idx}
-                    className="aspect-square rounded-xl overflow-hidden border border-orange-200 bg-white"
-                  >
-                    <ProductIllustration
-                      imageUrl={gImg}
-                      title={`Preview ${idx + 1}`}
-                      className="!p-1"
-                    />
-                  </div>
-                ))}
-              </div>
-              <div className="flex items-center gap-1.5 overflow-x-auto no-scrollbar pt-1">
-                {SVG_PRESET_KEYS.slice(0, 8).map((preset) => (
-                  <button
-                    key={preset.key}
-                    type="button"
-                    onClick={() => {
-                      setImageUrl(preset.key);
-                      setGalleryImages(ensureFourProductImages(preset.key));
-                    }}
-                    className={`px-2.5 py-1 rounded-lg text-[11px] font-medium whitespace-nowrap shrink-0 cursor-pointer ${
-                      imageUrl === preset.key
-                        ? 'bg-orange-500 text-white'
-                        : 'bg-slate-100 text-slate-600 hover:bg-orange-50'
-                    }`}
-                  >
-                    {preset.key}
-                  </button>
-                ))}
-              </div>
-            </div>
-
             <div className="grid grid-cols-1 sm:grid-cols-2 gap-4">
               <div className="space-y-2">
                 <label className="block text-xs font-semibold text-slate-700">
-                  Supplier Base Price (₹ Hidden from Customer)
+                  Product Amount (₹ — Auto +44% on Pasted Links)
                 </label>
                 <input
                   type="number"
                   min={1}
                   value={supplierPrice}
-                  onChange={(e) => setSupplierPrice(e.target.value)}
+                  onChange={(e) => {
+                    manualTouchRef.current.price = true;
+                    setSupplierPrice(e.target.value);
+                    setRawSourcePriceHint(null);
+                  }}
                   placeholder="e.g. 750"
                   className="w-full h-11 px-3.5 rounded-xl border border-slate-200 text-sm font-bold tabular-nums focus:border-orange-500 focus:outline-none"
                 />
+                {rawSourcePriceHint && rawSourcePriceHint > 0 && (
+                  <p className="text-[11px] font-bold text-emerald-700 bg-emerald-50 border border-emerald-200 rounded-lg px-2.5 py-1">
+                    Source Price {formatINR(rawSourcePriceHint)} + 44% Markup ={' '}
+                    {formatINR(numericSupplierPrice)}
+                  </p>
+                )}
                 <div className="flex flex-wrap gap-1.5">
                   {PRICE_PRESETS.map((p) => (
                     <button
                       key={p}
                       type="button"
-                      onClick={() => setSupplierPrice(String(p))}
+                      onClick={() => {
+                        manualTouchRef.current.price = true;
+                        setSupplierPrice(String(p));
+                        setRawSourcePriceHint(null);
+                      }}
                       className="px-2.5 py-1 rounded-lg bg-slate-100 hover:bg-orange-50 text-[11px] font-semibold tabular-nums text-slate-700 cursor-pointer"
                     >
                       ₹{p}
@@ -1045,7 +1153,7 @@ export const AdminPanel: React.FC<AdminPanelProps> = ({
 
               <div className="space-y-2">
                 <label className="block text-xs font-semibold text-slate-700">
-                  Source / Affiliate Product Link (Admin Only)
+                  Source / Reference Product Link (Admin Only — Hidden from Users)
                 </label>
                 <div className="flex gap-2">
                   <input
@@ -1087,13 +1195,16 @@ export const AdminPanel: React.FC<AdminPanelProps> = ({
 
             <div>
               <label className="block text-xs font-semibold text-slate-700 mb-1">
-                Product Description (Optional)
+                Long Deep Product Description &amp; Full Details (Editable)
               </label>
               <textarea
-                rows={2}
+                rows={4}
                 value={description}
-                onChange={(e) => setDescription(e.target.value)}
-                placeholder="Key features, material, warranty, or dimensions..."
+                onChange={(e) => {
+                  manualTouchRef.current.description = e.target.value.trim().length > 0;
+                  setDescription(e.target.value);
+                }}
+                placeholder="Full detailed specifications, material build, usage guide, warranty & return details (no external shopping site names)..."
                 className="w-full p-3 rounded-xl border border-slate-200 text-sm focus:border-orange-500 focus:outline-none"
               />
             </div>

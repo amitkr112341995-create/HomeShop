@@ -1,4 +1,4 @@
-import React, { useMemo, useState } from 'react';
+import React, { useMemo, useRef, useState } from 'react';
 import {
   BadgeCheck,
   Check,
@@ -24,8 +24,10 @@ import {
   calculateListingPrice,
   formatINR,
   getAppDiscountPercent,
+  getSmartSizeOptionsForProduct,
   maskMobileNumber,
   maskUpiId,
+  stripExternalStoreNames,
 } from '../utils/pricing';
 import { ParsedShareResult } from '../utils/smartLinkParser';
 import { ensureFourProductImages } from '../utils/storage';
@@ -83,12 +85,19 @@ export const PartnerPortal: React.FC<PartnerPortalProps> = ({
   const [sizesInput, setSizesInput] = useState('Standard');
   const [colorsInput, setColorsInput] = useState('Midnight Navy, Fiery Orange');
   const [basePrice, setBasePrice] = useState('550');
+  const [rawSourcePriceHint, setRawSourcePriceHint] = useState<number | null>(null);
   const [sourceLink, setSourceLink] = useState('');
   const [stockQty, setStockQty] = useState('35');
   const [description, setDescription] = useState('');
+  const [isAnalyzingImage, setIsAnalyzingImage] = useState(false);
   const [publishMsg, setPublishMsg] = useState('');
   const [publishError, setPublishError] = useState('');
   const [copiedId, setCopiedId] = useState(false);
+  const manualTouchRef = useRef({
+    title: false,
+    description: false,
+    price: false,
+  });
 
   const handleRegisterPartner = (e: React.FormEvent) => {
     e.preventDefault();
@@ -141,20 +150,25 @@ export const PartnerPortal: React.FC<PartnerPortalProps> = ({
   };
 
   const handleSmartAutoFillResult = (parsed: ParsedShareResult) => {
-    if (parsed.title) setTitle(parsed.title);
-    setCategory(parsed.category);
+    const cleanT = stripExternalStoreNames(parsed.title || '');
+    const cat = parsed.category || 'Electronics';
+    if (cleanT) setTitle(cleanT);
+    setCategory(cat);
     if (parsed.product_link) setSourceLink(parsed.product_link);
+    setRawSourcePriceHint(parsed.raw_source_price ?? null);
     if (parsed.supplier_base_price) {
       setBasePrice(String(parsed.supplier_base_price));
     }
     if (parsed.sizes && parsed.sizes.length > 0) {
       setSizesInput(parsed.sizes.join(', '));
+    } else {
+      setSizesInput(getSmartSizeOptionsForProduct(cat, cleanT).join(', '));
     }
     if (parsed.colors && parsed.colors.length > 0) {
       setColorsInput(parsed.colors.join(', '));
     }
     if (parsed.prose) {
-      setDescription(parsed.prose);
+      setDescription(stripExternalStoreNames(parsed.prose));
     }
     const imgs = ensureFourProductImages(
       parsed.images?.[0] || parsed.suggested_image_url,
@@ -163,16 +177,71 @@ export const PartnerPortal: React.FC<PartnerPortalProps> = ({
     );
     setImageUrl(imgs[0]);
     setGalleryImages(imgs);
+    manualTouchRef.current = { title: true, description: true, price: true };
   };
 
   const handleGalleryUpload = (e: React.ChangeEvent<HTMLInputElement>) => {
     const file = e.target.files?.[0];
     if (!file) return;
     const reader = new FileReader();
-    reader.onload = () => {
-      if (typeof reader.result === 'string') {
-        setImageUrl(reader.result);
-        setGalleryImages(ensureFourProductImages(reader.result));
+    reader.onload = async () => {
+      if (typeof reader.result !== 'string') return;
+      const dataUrl = reader.result;
+      setImageUrl(dataUrl);
+      setGalleryImages(ensureFourProductImages(dataUrl));
+
+      setIsAnalyzingImage(true);
+      setPublishError('');
+      try {
+        const resp = await fetch('/api/analyze-product-image', {
+          method: 'POST',
+          headers: { 'Content-Type': 'application/json' },
+          body: JSON.stringify({
+            imageDataUrl: dataUrl,
+            hintCategory: category,
+          }),
+        });
+        if (resp.ok) {
+          const aiData = (await resp.json()) as {
+            title?: string;
+            category?: Exclude<ProductCategory, 'All'>;
+            description?: string;
+            sizes?: string[];
+            colors?: string[];
+            estimatedPrice?: number;
+            estimated_price?: number;
+          };
+          if (aiData.category) setCategory(aiData.category);
+          if (aiData.title && (!manualTouchRef.current.title || title.trim().length < 5)) {
+            setTitle(stripExternalStoreNames(aiData.title));
+          }
+          if (aiData.description && (!manualTouchRef.current.description || !description.trim())) {
+            setDescription(stripExternalStoreNames(aiData.description));
+          }
+          if (aiData.sizes && aiData.sizes.length > 0) {
+            setSizesInput(aiData.sizes.join(', '));
+          }
+          if (aiData.colors && aiData.colors.length > 0) {
+            setColorsInput(aiData.colors.join(', '));
+          }
+          const aiPrice = aiData.estimatedPrice ?? aiData.estimated_price;
+          if (
+            aiPrice &&
+            aiPrice > 0 &&
+            !sourceLink.trim() &&
+            (!manualTouchRef.current.price || !basePrice || basePrice === '550')
+          ) {
+            setBasePrice(String(Math.round(aiPrice)));
+          }
+          setPublishMsg(
+            'AI analyzed your uploaded photo and auto-filled Title, Sizes, Price & Deep Description!'
+          );
+          window.setTimeout(() => setPublishMsg(''), 4000);
+        }
+      } catch {
+        // Keep uploaded photo cleanly even if offline
+      } finally {
+        setIsAnalyzingImage(false);
       }
     };
     reader.readAsDataURL(file);
@@ -186,18 +255,13 @@ export const PartnerPortal: React.FC<PartnerPortalProps> = ({
     setPublishMsg('');
 
     const numericPrice = Math.round(Number(basePrice) || 0);
-    if (!title.trim() || title.trim().length < 3) {
+    const cleanTitle = stripExternalStoreNames(title.trim());
+    if (!cleanTitle || cleanTitle.length < 3) {
       setPublishError('Please enter a valid Product Title.');
       return;
     }
     if (numericPrice <= 0) {
       setPublishError('Please enter a valid Base Price (> ₹0).');
-      return;
-    }
-    if (activePartner.role === 'reseller' && !sourceLink.trim()) {
-      setPublishError(
-        'Resellers must include the Amazon, Flipkart, Meesho, or supplier product URL.'
-      );
       return;
     }
 
@@ -213,27 +277,31 @@ export const PartnerPortal: React.FC<PartnerPortalProps> = ({
       .split(',')
       .map((c) => c.trim())
       .filter(Boolean);
-    const finalProse =
+    const cleanFinalProse = stripExternalStoreNames(
       description.trim() ||
-      `${title.trim()} — Listed by ${activePartner.businessName} (${activePartner.id}).`;
+        `${cleanTitle} — Listed by ${activePartner.businessName} with 15%–25% Extra Discount by This App.`
+    );
 
     const newProduct: Product = {
       id: `prod-partner-${Date.now()}`,
-      title: title.trim(),
+      title: cleanTitle,
       category,
       image_url: finalImgs[0],
       images: finalImgs,
-      sizes: parsedSizes.length > 0 ? parsedSizes : ['Standard'],
+      sizes:
+        parsedSizes.length > 0
+          ? parsedSizes
+          : getSmartSizeOptionsForProduct(category, cleanTitle),
       colors: parsedColors.length > 0 ? parsedColors : ['Royal Navy', 'Orange'],
-      prose: finalProse,
+      prose: cleanFinalProse,
       supplier_base_price: numericPrice,
       product_link:
         sourceLink.trim() ||
-        `https://homeshop.in/manufacturer/${activePartner.id.toLowerCase()}`,
+        `https://homeshop.in/partner/${activePartner.id.toLowerCase()}`,
       stock_quantity: Math.max(1, Number(stockQty) || 25),
       rating: 4.8,
       reviews_count: 1,
-      description: finalProse,
+      description: cleanFinalProse,
       created_at: new Date().toISOString(),
       seller_id: activePartner.id,
       seller_role: activePartner.role,
@@ -243,7 +311,9 @@ export const PartnerPortal: React.FC<PartnerPortalProps> = ({
     onPublishProduct(newProduct);
     setTitle('');
     setSourceLink('');
+    setRawSourcePriceHint(null);
     setDescription('');
+    manualTouchRef.current = { title: false, description: false, price: false };
     setPublishMsg(
       `"${newProduct.title}" is now live on HomeShop under ${activePartner.id}!`
     );
@@ -588,125 +658,19 @@ export const PartnerPortal: React.FC<PartnerPortalProps> = ({
             <SmartPasteBox onAutoFill={handleSmartAutoFillResult} />
           )}
 
-          <div className="grid grid-cols-1 sm:grid-cols-2 gap-4">
-            <div className="sm:col-span-2">
-              <label className="block text-xs font-semibold text-slate-700 mb-1">
-                Product Title
-              </label>
-              <input
-                type="text"
-                value={title}
-                onChange={(e) => setTitle(e.target.value)}
-                placeholder="Enter product name"
-                className="w-full h-11 px-3.5 rounded-xl border border-slate-200 text-sm focus:border-orange-500 focus:outline-none"
-              />
-            </div>
-
-            <div>
-              <label className="block text-xs font-semibold text-slate-700 mb-1">
-                Category
-              </label>
-              <select
-                value={category}
-                onChange={(e) =>
-                  setCategory(e.target.value as Exclude<ProductCategory, 'All'>)
-                }
-                className="w-full h-11 px-3 rounded-xl border border-slate-200 bg-white text-sm focus:border-orange-500 focus:outline-none"
-              >
-                {PRODUCT_CATEGORIES.map((cat) => (
-                  <option key={cat} value={cat}>
-                    {cat}
-                  </option>
-                ))}
-              </select>
-            </div>
-
-            <div>
-              <label className="block text-xs font-semibold text-slate-700 mb-1">
-                {activePartner.role === 'manufacturer'
-                  ? 'Factory Wholesale Price (₹)'
-                  : 'Supplier Base Price (₹)'}
-              </label>
-              <input
-                type="number"
-                min={1}
-                value={basePrice}
-                onChange={(e) => setBasePrice(e.target.value)}
-                className="w-full h-11 px-3.5 rounded-xl border border-slate-200 text-sm font-bold tabular-nums focus:border-orange-500 focus:outline-none"
-              />
-            </div>
-
-            <div>
-              <label className="block text-xs font-semibold text-slate-700 mb-1">
-                Stock Quantity
-              </label>
-              <input
-                type="number"
-                min={1}
-                value={stockQty}
-                onChange={(e) => setStockQty(e.target.value)}
-                className="w-full h-11 px-3.5 rounded-xl border border-slate-200 text-sm tabular-nums focus:border-orange-500 focus:outline-none"
-              />
-            </div>
-
-            <div>
-              <label className="block text-xs font-semibold text-slate-700 mb-1">
-                {activePartner.role === 'manufacturer'
-                  ? 'Catalog / Reference Link (Optional)'
-                  : 'Amazon / Flipkart / Meesho Link'}
-              </label>
-              <input
-                type="url"
-                value={sourceLink}
-                onChange={(e) => setSourceLink(e.target.value)}
-                placeholder="https://..."
-                className="w-full h-11 px-3.5 rounded-xl border border-slate-200 text-sm focus:border-orange-500 focus:outline-none"
-              />
-            </div>
-            <div>
-              <label className="block text-xs font-semibold text-slate-700 mb-1">
-                Sizes (comma separated)
-              </label>
-              <input
-                type="text"
-                value={sizesInput}
-                onChange={(e) => setSizesInput(e.target.value)}
-                placeholder="S, M, L, XL"
-                className="w-full h-11 px-3.5 rounded-xl border border-slate-200 text-sm focus:border-orange-500 focus:outline-none"
-              />
-            </div>
-
-            <div>
-              <label className="block text-xs font-semibold text-slate-700 mb-1">
-                Colours (comma separated)
-              </label>
-              <input
-                type="text"
-                value={colorsInput}
-                onChange={(e) => setColorsInput(e.target.value)}
-                placeholder="Royal Navy, Sunset Orange"
-                className="w-full h-11 px-3.5 rounded-xl border border-slate-200 text-sm focus:border-orange-500 focus:outline-none"
-              />
-            </div>
-          </div>
-
-          <div className="space-y-2">
-            <label className="block text-xs font-semibold text-slate-700">
-              Product Images (Min 4 Photos — URL, Gallery Upload, or SVG)
+          {/* STEP 1 FOR MANUAL UPLOAD: Photo Upload First -> AI Auto-Fills Title & Long Description */}
+          <div className="p-4 rounded-2xl bg-indigo-50/50 border border-indigo-200 space-y-2.5">
+            <label className="block text-xs font-extrabold text-navy-900">
+              1. Upload Product Photo First (AI reads image to auto-fill Title &amp; Deep Description — or fill manually)
             </label>
             <div className="flex flex-col sm:flex-row gap-2">
-              <input
-                type="text"
-                value={imageUrl}
-                onChange={(e) => {
-                  setImageUrl(e.target.value);
-                  setGalleryImages(ensureFourProductImages(e.target.value));
-                }}
-                className="flex-1 h-11 px-3.5 rounded-xl border border-slate-200 text-sm focus:border-orange-500 focus:outline-none"
-              />
-              <label className="h-11 px-4 rounded-xl bg-navy-900 text-white text-xs font-semibold flex items-center justify-center gap-2 cursor-pointer">
+              <label className="h-11 px-4 rounded-xl bg-gradient-to-r from-navy-900 to-indigo-700 text-white text-xs font-extrabold flex items-center justify-center gap-2 cursor-pointer whitespace-nowrap">
                 <ImagePlus className="w-4 h-4" />
-                <span>Upload Photo</span>
+                <span>
+                  {isAnalyzingImage
+                    ? 'AI Reading Photo...'
+                    : 'Upload Photo (AI Auto-Fill)'}
+                </span>
                 <input
                   type="file"
                   accept="image/*"
@@ -714,6 +678,16 @@ export const PartnerPortal: React.FC<PartnerPortalProps> = ({
                   className="sr-only"
                 />
               </label>
+              <input
+                type="text"
+                value={imageUrl}
+                onChange={(e) => {
+                  setImageUrl(e.target.value);
+                  setGalleryImages(ensureFourProductImages(e.target.value));
+                }}
+                placeholder="Or paste https://... image URL"
+                className="flex-1 h-11 px-3.5 rounded-xl border border-slate-200 bg-white text-sm focus:border-orange-500 focus:outline-none"
+              />
             </div>
             <div className="grid grid-cols-4 gap-2 pt-1">
               {galleryImages.slice(0, 4).map((gImg, idx) => (
@@ -741,7 +715,7 @@ export const PartnerPortal: React.FC<PartnerPortalProps> = ({
                   className={`px-2.5 py-1 rounded-lg text-[11px] font-medium whitespace-nowrap shrink-0 cursor-pointer ${
                     imageUrl === preset.key
                       ? 'bg-orange-500 text-white'
-                      : 'bg-slate-100 text-slate-600'
+                      : 'bg-white text-slate-600 border border-slate-200'
                   }`}
                 >
                   {preset.key}
@@ -750,15 +724,136 @@ export const PartnerPortal: React.FC<PartnerPortalProps> = ({
             </div>
           </div>
 
+          <div className="grid grid-cols-1 sm:grid-cols-2 gap-4">
+            <div className="sm:col-span-2">
+              <label className="block text-xs font-semibold text-slate-700 mb-1">
+                2. Full Product Title (No external store names)
+              </label>
+              <input
+                type="text"
+                value={title}
+                onChange={(e) => {
+                  manualTouchRef.current.title = e.target.value.trim().length > 0;
+                  setTitle(e.target.value);
+                }}
+                placeholder="Full descriptive product title"
+                className="w-full h-11 px-3.5 rounded-xl border border-slate-200 text-sm focus:border-orange-500 focus:outline-none"
+              />
+            </div>
+
+            <div>
+              <label className="block text-xs font-semibold text-slate-700 mb-1">
+                Category
+              </label>
+              <select
+                value={category}
+                onChange={(e) => {
+                  const nextCat = e.target.value as Exclude<ProductCategory, 'All'>;
+                  setCategory(nextCat);
+                  setSizesInput(
+                    getSmartSizeOptionsForProduct(nextCat, title).join(', ')
+                  );
+                }}
+                className="w-full h-11 px-3 rounded-xl border border-slate-200 bg-white text-sm focus:border-orange-500 focus:outline-none"
+              >
+                {PRODUCT_CATEGORIES.map((cat) => (
+                  <option key={cat} value={cat}>
+                    {cat}
+                  </option>
+                ))}
+              </select>
+            </div>
+
+            <div>
+              <label className="block text-xs font-semibold text-slate-700 mb-1">
+                {activePartner.role === 'manufacturer'
+                  ? 'Factory Wholesale Price (₹)'
+                  : 'Amount (₹ — Auto +44% on Pasted Links)'}
+              </label>
+              <input
+                type="number"
+                min={1}
+                value={basePrice}
+                onChange={(e) => {
+                  manualTouchRef.current.price = true;
+                  setBasePrice(e.target.value);
+                  setRawSourcePriceHint(null);
+                }}
+                className="w-full h-11 px-3.5 rounded-xl border border-slate-200 text-sm font-bold tabular-nums focus:border-orange-500 focus:outline-none"
+              />
+              {rawSourcePriceHint && rawSourcePriceHint > 0 && (
+                <p className="text-[11px] font-bold text-emerald-700 mt-1">
+                  Source ₹{rawSourcePriceHint} + 44% = ₹{numericBase}
+                </p>
+              )}
+            </div>
+
+            <div>
+              <label className="block text-xs font-semibold text-slate-700 mb-1">
+                Stock Quantity
+              </label>
+              <input
+                type="number"
+                min={1}
+                value={stockQty}
+                onChange={(e) => setStockQty(e.target.value)}
+                className="w-full h-11 px-3.5 rounded-xl border border-slate-200 text-sm tabular-nums focus:border-orange-500 focus:outline-none"
+              />
+            </div>
+
+            <div>
+              <label className="block text-xs font-semibold text-slate-700 mb-1">
+                {activePartner.role === 'manufacturer'
+                  ? 'Catalog / Reference Link (Optional)'
+                  : 'Source Product URL (Admin Reference Only)'}
+              </label>
+              <input
+                type="url"
+                value={sourceLink}
+                onChange={(e) => setSourceLink(e.target.value)}
+                placeholder="https://..."
+                className="w-full h-11 px-3.5 rounded-xl border border-slate-200 text-sm focus:border-orange-500 focus:outline-none"
+              />
+            </div>
+            <div>
+              <label className="block text-xs font-semibold text-slate-700 mb-1">
+                Category-Smart Sizes (comma separated)
+              </label>
+              <input
+                type="text"
+                value={sizesInput}
+                onChange={(e) => setSizesInput(e.target.value)}
+                placeholder="Years for Kids, UK 5-10 for Shoes, S-XXXL for Apparel"
+                className="w-full h-11 px-3.5 rounded-xl border border-slate-200 text-sm focus:border-orange-500 focus:outline-none"
+              />
+            </div>
+
+            <div>
+              <label className="block text-xs font-semibold text-slate-700 mb-1">
+                Colours (comma separated)
+              </label>
+              <input
+                type="text"
+                value={colorsInput}
+                onChange={(e) => setColorsInput(e.target.value)}
+                placeholder="Royal Navy, Sunset Orange"
+                className="w-full h-11 px-3.5 rounded-xl border border-slate-200 text-sm focus:border-orange-500 focus:outline-none"
+              />
+            </div>
+          </div>
+
           <div>
             <label className="block text-xs font-semibold text-slate-700 mb-1">
-              Product Description
+              Long Deep Product Description &amp; Full Details
             </label>
             <textarea
-              rows={2}
+              rows={4}
               value={description}
-              onChange={(e) => setDescription(e.target.value)}
-              placeholder="Specs, warranty, size, or packaging details..."
+              onChange={(e) => {
+                manualTouchRef.current.description = e.target.value.trim().length > 0;
+                setDescription(e.target.value);
+              }}
+              placeholder="Specs, fabric/build quality, size guide, warranty, and packaging details..."
               className="w-full p-3 rounded-xl border border-slate-200 text-sm focus:border-orange-500 focus:outline-none"
             />
           </div>

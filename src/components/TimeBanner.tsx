@@ -47,7 +47,7 @@ function getTimeSlotConfig(hour: number): TimeSlotConfig {
       headline:
         'Afternoon Flash Sale! Fashion, Electronics & Fresh Groceries at Wholesale Rates.',
       subheadline:
-        'Direct factory pricing with 4%–8% extra app discount + Thanks Cards.',
+        'Direct factory pricing with 15%–25% Extra Discount by This App + Thanks Cards.',
       ctaLabel: 'Home & Kitchen',
       targetCategory: 'Home & Kitchen',
       badgeText: '12 PM – 5 PM Active',
@@ -150,7 +150,7 @@ export const TimeBanner: React.FC<TimeBannerProps> = ({ onSelectCategory }) => {
         title:
           'Kids, Men, Women, Winter & Artificial Jewellery — Factory Rates!',
         subtitle:
-          'Extra 4%–8% instant app savings + 10 Thanks Cards on every ₹100.',
+          '15%–25% Extra Discount by This App + 10 Thanks Cards on every ₹100.',
         cta: 'Explore All',
         category: 'All' as ProductCategory,
         icon: Sparkles,

@@ -28,6 +28,8 @@ import {
   calculateThanksCardsEarned,
   formatINR,
   getCustomerProductPricing,
+  getSmartSizeOptionsForProduct,
+  stripExternalStoreNames,
 } from '../utils/pricing';
 import { ensureFourProductImages, storage } from '../utils/storage';
 import { ProductIllustration } from './ProductIllustration';
@@ -60,6 +62,7 @@ interface StorefrontProps {
   onBackToStore?: () => void;
   onOpenAdmin?: () => void;
   onOpenPartners?: () => void;
+  onProductModalOpenChange?: (isOpen: boolean) => void;
 }
 
 const COLOR_DOT_MAP: Record<string, string> = {
@@ -128,14 +131,16 @@ export const Storefront: React.FC<StorefrontProps> = ({
   onBackToStore,
   onOpenAdmin,
   onOpenPartners,
+  onProductModalOpenChange,
 }) => {
   const [selectedCategory, setSelectedCategory] = useState<ProductCategory>('All');
   const [viewMode, setViewMode] = useState<'grid' | 'grouped'>('grid');
   const [searchQuery, setSearchQuery] = useState('');
   const [showSuggestions, setShowSuggestions] = useState(false);
 
-  // Per-card active thumbnail index (for 4+ image switcher directly on card)
+  // Per-card active thumbnail index & expandable full description toggle
   const [cardImageIdx, setCardImageIdx] = useState<Record<string, number>>({});
+  const [expandedDescIds, setExpandedDescIds] = useState<Record<string, boolean>>({});
 
   // Detail modal state
   const [selectedProduct, setSelectedProduct] = useState<Product | null>(null);
@@ -164,6 +169,19 @@ export const Storefront: React.FC<StorefrontProps> = ({
     updateCategoryArrows();
     window.addEventListener('resize', updateCategoryArrows);
     return () => window.removeEventListener('resize', updateCategoryArrows);
+  }, []);
+
+  useEffect(() => {
+    onProductModalOpenChange?.(Boolean(selectedProduct));
+  }, [selectedProduct, onProductModalOpenChange]);
+
+  useEffect(() => {
+    const handleForceCloseModal = () => {
+      setSelectedProduct(null);
+    };
+    window.addEventListener('homeshop:close-product-modal', handleForceCloseModal);
+    return () =>
+      window.removeEventListener('homeshop:close-product-modal', handleForceCloseModal);
   }, []);
 
   const scrollCategories = (direction: 'left' | 'right') => {
@@ -300,12 +318,31 @@ export const Storefront: React.FC<StorefrontProps> = ({
     })).filter((g) => g.items.length > 0);
   }, [filteredProducts]);
 
+  const resolveProductSizes = (product: Product): string[] => {
+    const cleanT = stripExternalStoreNames(product.title);
+    const smart = getSmartSizeOptionsForProduct(product.category, cleanT);
+    const existing = (product.sizes || []).filter((s) => s && s.trim() && s.toLowerCase() !== 'standard');
+    if (existing.length === 0) return smart;
+    const isFootwearOrKidsOrJeans =
+      product.category === 'Kids' ||
+      product.category === 'Jeans' ||
+      /\b(shoe|sneaker|slipper|sandal|chappal|loafer|footwear)\b/i.test(`${product.category} ${cleanT}`);
+    if (isFootwearOrKidsOrJeans) {
+      const hasRightPattern = existing.some((s) =>
+        /\b(year|y|uk|eu|\d{2})\b/i.test(s)
+      );
+      return hasRightPattern ? existing : smart;
+    }
+    return existing;
+  };
+
   const handleQuickAdd = (e: React.MouseEvent, product: Product) => {
     e.stopPropagation();
+    const smartSizes = resolveProductSizes(product);
     onAddToCart(
       product.id,
       1,
-      product.sizes?.[0],
+      smartSizes[0],
       product.colors?.[0]
     );
     setRecentlyAddedId(product.id);
@@ -326,18 +363,27 @@ export const Storefront: React.FC<StorefrontProps> = ({
   };
 
   const openDetailModal = (product: Product) => {
+    const smartSizes = resolveProductSizes(product);
     setSelectedProduct(product);
     setModalImageIdx(cardImageIdx[product.id] ?? 0);
-    setModalSize(product.sizes?.[0] || '');
+    setModalSize(smartSizes[0] || '');
     setModalColor(product.colors?.[0] || '');
     setModalQty(1);
   };
 
-  const renderColorfulProductCard = (product: Product) => {
+  const renderColorfulProductCard = (product: Product, featuredTrending = false) => {
     const pricing = getCustomerProductPricing(product, markupPercent);
     const isWishlisted = wishlistIds.includes(product.id);
     const isOutOfStock = product.stock_quantity <= 0;
     const isAdded = recentlyAddedId === product.id;
+    const cleanTitle = stripExternalStoreNames(product.title);
+    const cleanProse = stripExternalStoreNames(
+      product.prose ||
+        product.description ||
+        `${cleanTitle} — Genuine quality verified by The Meet Multi Business Hub Pvt. Ltd. with 15%–25% Extra Discount by This App.`
+    );
+    const smartSizes = resolveProductSizes(product);
+    const isExpanded = Boolean(expandedDescIds[product.id]);
 
     const gallery = ensureFourProductImages(product.image_url, product.images);
     const activeIdx = Math.min(cardImageIdx[product.id] ?? 0, gallery.length - 1);
@@ -352,20 +398,28 @@ export const Storefront: React.FC<StorefrontProps> = ({
       <article
         key={product.id}
         onClick={() => openDetailModal(product)}
-        className="group min-w-0 bg-white border border-orange-200/80 hover:border-orange-500 rounded-2xl overflow-hidden flex flex-col justify-between shadow-sm hover:shadow-xl hover:shadow-orange-500/15 transition-all cursor-pointer"
+        className={`group min-w-0 bg-white border ${
+          featuredTrending
+            ? 'border-orange-300 ring-1 ring-orange-200/70 shadow-md'
+            : 'border-orange-200/80 shadow-sm'
+        } hover:border-orange-500 rounded-2xl overflow-hidden flex flex-col justify-between hover:shadow-xl hover:shadow-orange-500/15 transition-all cursor-pointer`}
       >
         <div className="min-w-0">
           {/* Big, Clear, Bright Product Image Stage (4 Showcase Grid) */}
-          <div className="relative h-48 sm:h-64 border-b border-orange-100 overflow-hidden bg-gradient-to-b from-white via-amber-50/20 to-white">
+          <div
+            className={`relative ${
+              featuredTrending ? 'h-52 sm:h-72' : 'h-48 sm:h-64'
+            } border-b border-orange-100 overflow-hidden bg-gradient-to-b from-white via-amber-50/20 to-white`}
+          >
             <ProductIllustration
               imageUrl={activeImage}
-              title={product.title}
-              className="!p-2 sm:!p-3 brightness-[1.03] contrast-[1.03]"
+              title={cleanTitle}
+              className="!p-2 sm:!p-3 brightness-[1.04] contrast-[1.03]"
             />
 
             {/* Top-Left Colorful Discount Pill */}
             <span className="absolute top-2 left-2 z-20 px-2 py-0.5 rounded-lg bg-gradient-to-r from-orange-500 to-rose-500 text-white text-[10px] sm:text-xs font-black shadow-sm">
-              {pricing.appDiscountPercent}% OFF
+              {pricing.appDiscountPercent}% App OFF
             </span>
 
             {/* Top-Right Wishlist Button */}
@@ -406,7 +460,7 @@ export const Storefront: React.FC<StorefrontProps> = ({
               <button
                 key={idx}
                 type="button"
-                aria-label={`View photo ${idx + 1} of ${product.title}`}
+                aria-label={`View photo ${idx + 1} of ${cleanTitle}`}
                 onClick={(e) => {
                   e.stopPropagation();
                   setCardImageIdx((prev) => ({ ...prev, [product.id]: idx }));
@@ -419,14 +473,14 @@ export const Storefront: React.FC<StorefrontProps> = ({
               >
                 <ProductIllustration
                   imageUrl={thumbUrl}
-                  title={`${product.title} view ${idx + 1}`}
+                  title={`${cleanTitle} view ${idx + 1}`}
                   className="!p-0.5 brightness-[1.03]"
                 />
               </button>
             ))}
           </div>
 
-          {/* Product Details & Full Description in Clear Small Font */}
+          {/* Product Details & Deep Description in Clear Small Font */}
           <div className="p-2.5 sm:p-3.5 space-y-1.5 min-w-0">
             <div className="flex items-center justify-between gap-1 min-w-0">
               <span
@@ -446,16 +500,36 @@ export const Storefront: React.FC<StorefrontProps> = ({
               </span>
             </div>
 
-            <h3 className="text-xs sm:text-sm font-extrabold text-navy-900 leading-snug line-clamp-2 group-hover:text-orange-600 transition-colors">
-              {product.title}
+            <h3 className="text-xs sm:text-sm font-black text-navy-900 leading-snug line-clamp-2 group-hover:text-orange-600 transition-colors">
+              {cleanTitle}
             </h3>
 
-            {/* Full Description & Details in Small Readable Font */}
-            <p className="text-[10px] sm:text-[11px] text-slate-600 leading-snug line-clamp-3">
-              {product.prose || product.description}
-            </p>
+            {/* Deep Full Description in Readable Small Font + Quick Expand */}
+            <div onClick={(e) => e.stopPropagation()} className="space-y-0.5">
+              <p
+                className={`text-[10px] sm:text-[11px] text-slate-600 leading-snug ${
+                  isExpanded ? '' : 'line-clamp-3'
+                }`}
+              >
+                {cleanProse}
+              </p>
+              {cleanProse.length > 90 && (
+                <button
+                  type="button"
+                  onClick={() =>
+                    setExpandedDescIds((prev) => ({
+                      ...prev,
+                      [product.id]: !prev[product.id],
+                    }))
+                  }
+                  className="text-[9.5px] font-extrabold text-orange-600 hover:underline cursor-pointer"
+                >
+                  {isExpanded ? 'Show less' : 'Read full details →'}
+                </button>
+              )}
+            </div>
 
-            {/* Sizes & Colors + Stock in Small Font */}
+            {/* Category-Smart Sizes & Colors */}
             <div className="flex items-center justify-between gap-1.5 pt-0.5 min-w-0">
               {product.colors && product.colors.length > 0 && (
                 <div className="flex items-center gap-1 shrink-0" title={product.colors.join(', ')}>
@@ -467,17 +541,17 @@ export const Storefront: React.FC<StorefrontProps> = ({
                   ))}
                 </div>
               )}
-              {product.sizes && product.sizes.length > 0 && (
-                <span className="text-[9px] sm:text-[10px] font-bold text-slate-500 truncate">
-                  Size: {product.sizes.slice(0, 4).join(' · ')}
+              {smartSizes.length > 0 && (
+                <span className="text-[9px] sm:text-[10px] font-bold text-slate-600 truncate">
+                  Size: {smartSizes.slice(0, 4).join(' · ')}
                 </span>
               )}
             </div>
 
-            {/* Pricing & Thanks Cards Earned */}
+            {/* Bold Pricing & Thanks Cards Earned */}
             <div className="flex items-baseline justify-between gap-1 flex-wrap pt-0.5">
               <div className="flex items-baseline gap-1.5 flex-wrap">
-                <span className="text-sm sm:text-base font-black text-navy-900 tabular-nums">
+                <span className="text-base sm:text-lg font-black text-navy-900 tabular-nums">
                   {formatINR(pricing.finalPrice)}
                 </span>
                 <span className="text-[10px] sm:text-xs text-slate-400 line-through tabular-nums">
@@ -485,24 +559,24 @@ export const Storefront: React.FC<StorefrontProps> = ({
                 </span>
               </div>
               <span className="text-[9px] sm:text-[10px] font-black text-emerald-700">
-                Save {pricing.appDiscountPercent}%
+                {pricing.appDiscountPercent}% OFF
                 {earnedCards > 0 ? ` · +${earnedCards} Cards` : ''}
               </span>
             </div>
 
             <p className="text-[9px] font-bold text-indigo-700 truncate">
-              Free COD · 7 Days Easy Return · {product.stock_quantity} left
+              15%–25% Extra by This App · COD · 7 Days Return · {product.stock_quantity} left
             </p>
           </div>
         </div>
 
-        {/* Slightly Raised & Larger Add Cart & Buy Now CTAs */}
-        <div className="px-2 pb-3 sm:px-3.5 sm:pb-4 pt-1 grid grid-cols-2 gap-2">
+        {/* Raised, Generously Spaced Add Cart & Buy Now CTAs */}
+        <div className="px-2 pb-4 sm:px-3.5 sm:pb-5 pt-1.5 grid grid-cols-2 gap-2">
           <button
             type="button"
             disabled={isOutOfStock}
             onClick={(e) => handleQuickAdd(e, product)}
-            className={`h-10 px-2 rounded-xl text-[11px] sm:text-xs font-extrabold flex items-center justify-center gap-1 shadow-sm transition-all cursor-pointer disabled:opacity-50 whitespace-nowrap ${
+            className={`h-10 sm:h-11 px-2 rounded-xl text-[11px] sm:text-xs font-extrabold flex items-center justify-center gap-1 shadow-sm transition-all cursor-pointer disabled:opacity-50 whitespace-nowrap ${
               isAdded
                 ? 'bg-emerald-600 text-white'
                 : 'bg-navy-900 hover:bg-indigo-800 text-white'
@@ -529,11 +603,11 @@ export const Storefront: React.FC<StorefrontProps> = ({
               onBuyNow(
                 product.id,
                 1,
-                product.sizes?.[0],
+                smartSizes[0],
                 product.colors?.[0]
               );
             }}
-            className="h-10 px-2 rounded-xl bg-gradient-to-r from-orange-500 to-rose-500 hover:brightness-110 text-white text-[11px] sm:text-xs font-black flex items-center justify-center shadow-sm transition-all cursor-pointer disabled:opacity-50 whitespace-nowrap"
+            className="h-10 sm:h-11 px-2 rounded-xl bg-gradient-to-r from-orange-500 to-rose-500 hover:brightness-110 text-white text-[11px] sm:text-xs font-black flex items-center justify-center shadow-sm transition-all cursor-pointer disabled:opacity-50 whitespace-nowrap"
           >
             Buy Now
           </button>
@@ -542,8 +616,21 @@ export const Storefront: React.FC<StorefrontProps> = ({
     );
   };
 
+  const showTopFourTrending =
+    viewMode === 'grid' &&
+    selectedCategory === 'All' &&
+    !searchQuery.trim() &&
+    !wishlistOnly &&
+    filteredProducts.length > 0;
+  const topFourTrendingProducts = showTopFourTrending
+    ? filteredProducts.slice(0, 4)
+    : [];
+  const remainingGridProducts = showTopFourTrending
+    ? filteredProducts.slice(4)
+    : filteredProducts;
+
   return (
-    <div className="space-y-3.5 sm:space-y-5 pb-28 lg:pb-14 w-full min-w-0">
+    <div className="space-y-3.5 sm:space-y-5 pb-32 lg:pb-16 w-full min-w-0">
       {/* Persistent Trust Highlights (COD, 7 Days Easy Return, Superfast Refund, 24x7 Support) */}
       <TrustHighlightsBar />
 
@@ -558,7 +645,7 @@ export const Storefront: React.FC<StorefrontProps> = ({
               Saved Wishlist ({filteredProducts.length})
             </h1>
             <p className="text-xs text-rose-600 font-semibold truncate">
-              Extra 4%–8% app discount ready on every item
+              15%–25% Extra Discount by This App ready on every item
             </p>
           </div>
           {onBackToStore && (
@@ -1057,18 +1144,51 @@ export const Storefront: React.FC<StorefrontProps> = ({
                 </span>
               </div>
               <div className="grid grid-cols-2 gap-2.5 sm:gap-5">
-                {group.items.map(renderColorfulProductCard)}
+                {group.items.map((item) => renderColorfulProductCard(item, false))}
               </div>
             </section>
           ))}
         </div>
       ) : (
-        <div className="grid grid-cols-2 gap-2.5 sm:gap-5">
-          {filteredProducts.map(renderColorfulProductCard)}
+        <div className="space-y-5">
+          {/* Top 4 Trending Home Showcase (Large Bright Photos + Bold Price & Title + Smart Sizes + Full Details) */}
+          {showTopFourTrending && (
+            <section
+              aria-label="Top 4 Trending Picks"
+              className="rounded-3xl bg-gradient-to-br from-orange-50/80 via-white to-amber-50/70 border border-orange-300/80 p-2.5 sm:p-4 space-y-3 shadow-sm"
+            >
+              <div className="flex items-center justify-between gap-2 px-0.5">
+                <div className="flex items-center gap-2 min-w-0">
+                  <span className="px-2 py-0.5 rounded-lg bg-gradient-to-r from-orange-500 to-rose-500 text-white text-[10px] font-black uppercase tracking-wide shrink-0">
+                    Top 4 Trending
+                  </span>
+                  <h3 className="text-xs sm:text-base font-black text-navy-900 truncate">
+                    Featured Bestsellers · 15%–25% Extra by This App
+                  </h3>
+                </div>
+                <span className="text-[10px] font-bold text-emerald-700 shrink-0 hidden sm:inline">
+                  COD · 7 Days Return
+                </span>
+              </div>
+              <div className="grid grid-cols-2 gap-2.5 sm:gap-5">
+                {topFourTrendingProducts.map((item) =>
+                  renderColorfulProductCard(item, true)
+                )}
+              </div>
+            </section>
+          )}
+
+          {remainingGridProducts.length > 0 && (
+            <div className="grid grid-cols-2 gap-2.5 sm:gap-5">
+              {remainingGridProducts.map((item) =>
+                renderColorfulProductCard(item, false)
+              )}
+            </div>
+          )}
         </div>
       )}
 
-      {/* Rich Product Detail Modal (4+ Gallery Images, Sizes, Colors, Prose) */}
+      {/* Rich Product Detail Modal (4+ Gallery Images, Category-Smart Sizes, Colors, Deep Details, Raised Sticky Buy Now) */}
       {selectedProduct && (() => {
         const gallery = ensureFourProductImages(
           selectedProduct.image_url,
@@ -1081,22 +1201,27 @@ export const Storefront: React.FC<StorefrontProps> = ({
           selectedProduct,
           markupPercent
         );
-        const sizes = selectedProduct.sizes || ['Standard'];
+        const cleanTitle = stripExternalStoreNames(selectedProduct.title);
+        const cleanProse = stripExternalStoreNames(
+          selectedProduct.prose || selectedProduct.description || ''
+        );
+        const sizes = resolveProductSizes(selectedProduct);
         const colors = selectedProduct.colors || ['Royal Navy', 'Sunset Orange'];
+        const activeModalSize = sizes.includes(modalSize) ? modalSize : sizes[0];
 
         return (
           <div
             role="dialog"
             aria-modal="true"
-            aria-label={selectedProduct.title}
+            aria-label={cleanTitle}
             onClick={() => setSelectedProduct(null)}
             className="fixed inset-0 z-50 bg-navy-950/65 backdrop-blur-xs flex items-end sm:items-center justify-center p-0 sm:p-4"
           >
             <div
               onClick={(e) => e.stopPropagation()}
-              className="bg-white w-full sm:max-w-3xl rounded-t-3xl sm:rounded-3xl border border-orange-200 shadow-2xl overflow-hidden max-h-[92vh] flex flex-col"
+              className="bg-white w-full sm:max-w-3xl rounded-t-3xl sm:rounded-3xl border border-orange-200 shadow-2xl overflow-hidden max-h-[90vh] flex flex-col"
             >
-              <div className="flex items-center justify-between px-5 py-3.5 bg-gradient-to-r from-orange-50 via-white to-indigo-50 border-b border-orange-100">
+              <div className="flex items-center justify-between px-5 py-3.5 bg-gradient-to-r from-orange-50 via-white to-indigo-50 border-b border-orange-100 shrink-0">
                 <span className="text-xs font-bold text-navy-900 flex items-center gap-1.5">
                   <Tag className="w-3.5 h-3.5 text-orange-500" />
                   {selectedProduct.category}
@@ -1117,13 +1242,13 @@ export const Storefront: React.FC<StorefrontProps> = ({
                 </button>
               </div>
 
-              <div className="overflow-y-auto p-4 sm:p-6 grid grid-cols-1 sm:grid-cols-2 gap-6">
+              <div className="overflow-y-auto p-4 sm:p-6 grid grid-cols-1 sm:grid-cols-2 gap-5 flex-1">
                 {/* Left: Big Clear Shining Gallery + 4+ Thumbnails */}
                 <div className="space-y-3">
                   <div className="aspect-square rounded-2xl overflow-hidden border-2 border-orange-200 bg-white shadow-sm">
                     <ProductIllustration
                       imageUrl={currentModalImg}
-                      title={selectedProduct.title}
+                      title={cleanTitle}
                     />
                   </div>
 
@@ -1141,7 +1266,7 @@ export const Storefront: React.FC<StorefrontProps> = ({
                       >
                         <ProductIllustration
                           imageUrl={imgUrl}
-                          title={`${selectedProduct.title} ${idx + 1}`}
+                          title={`${cleanTitle} ${idx + 1}`}
                           className="!p-1"
                         />
                       </button>
@@ -1149,186 +1274,179 @@ export const Storefront: React.FC<StorefrontProps> = ({
                   </div>
                 </div>
 
-                {/* Right: Title, Sizes, Colors, Prose, Price & Buy CTA */}
-                <div className="flex flex-col justify-between space-y-4">
-                  <div className="space-y-3.5">
-                    <h2 className="text-lg sm:text-xl font-extrabold text-navy-900 leading-snug">
-                      {selectedProduct.title}
-                    </h2>
+                {/* Right: Title, Category-Smart Sizes, Colors, Deep Details & Price */}
+                <div className="space-y-3.5">
+                  <h2 className="text-lg sm:text-xl font-black text-navy-900 leading-snug">
+                    {cleanTitle}
+                  </h2>
 
-                    <div className="flex items-center gap-2 text-xs text-slate-600 flex-wrap">
-                      <span className="inline-flex items-center gap-1 font-bold text-amber-600">
-                        <Star className="w-3.5 h-3.5 fill-amber-500 text-amber-500" />
-                        {selectedProduct.rating.toFixed(1)}
-                      </span>
-                      <span aria-hidden="true">·</span>
-                      <span>{selectedProduct.reviews_count} verified ratings</span>
-                      <span aria-hidden="true">·</span>
-                      <span className="text-emerald-700 font-bold">
-                        {selectedProduct.stock_quantity} in stock
-                      </span>
-                    </div>
+                  <div className="flex items-center gap-2 text-xs text-slate-600 flex-wrap">
+                    <span className="inline-flex items-center gap-1 font-bold text-amber-600">
+                      <Star className="w-3.5 h-3.5 fill-amber-500 text-amber-500" />
+                      {selectedProduct.rating.toFixed(1)}
+                    </span>
+                    <span aria-hidden="true">·</span>
+                    <span>{selectedProduct.reviews_count} verified ratings</span>
+                    <span aria-hidden="true">·</span>
+                    <span className="text-emerald-700 font-bold">
+                      {selectedProduct.stock_quantity} in stock
+                    </span>
+                  </div>
 
-                    {/* Select Size */}
-                    <div className="space-y-1.5">
-                      <p className="text-xs font-bold text-navy-900">
-                        Select Size:{' '}
-                        <span className="text-orange-600">{modalSize}</span>
-                      </p>
-                      <div className="flex flex-wrap gap-1.5">
-                        {sizes.map((sz) => (
-                          <button
-                            key={sz}
-                            type="button"
-                            onClick={() => setModalSize(sz)}
-                            className={`px-3 py-1.5 rounded-xl text-xs font-bold border transition-all cursor-pointer ${
-                              modalSize === sz
-                                ? 'bg-navy-900 border-navy-900 text-white shadow-xs'
-                                : 'bg-white border-slate-200 text-navy-900 hover:border-orange-400'
-                            }`}
-                          >
-                            {sz}
-                          </button>
-                        ))}
-                      </div>
-                    </div>
-
-                    {/* Select Color */}
-                    <div className="space-y-1.5">
-                      <p className="text-xs font-bold text-navy-900">
-                        Select Colour:{' '}
-                        <span className="text-orange-600">{modalColor}</span>
-                      </p>
-                      <div className="flex flex-wrap gap-1.5">
-                        {colors.map((col) => (
-                          <button
-                            key={col}
-                            type="button"
-                            onClick={() => setModalColor(col)}
-                            className={`px-2.5 py-1.5 rounded-xl text-xs font-semibold border flex items-center gap-1.5 transition-all cursor-pointer ${
-                              modalColor === col
-                                ? 'bg-orange-50 border-orange-500 text-orange-700 shadow-xs'
-                                : 'bg-white border-slate-200 text-slate-700 hover:border-orange-300'
-                            }`}
-                          >
-                            <span
-                              className={`w-3 h-3 rounded-full shrink-0 ${getColorSwatchClass(
-                                col
-                              )}`}
-                            />
-                            <span>{col}</span>
-                          </button>
-                        ))}
-                      </div>
-                    </div>
-
-                    {/* Rich Product Prose / Details */}
-                    <div className="p-3 rounded-xl bg-slate-50 border border-slate-200/80 space-y-1">
-                      <p className="text-[11px] font-bold text-navy-900 uppercase tracking-wide">
-                        Product Highlights &amp; Prose
-                      </p>
-                      <p className="text-xs sm:text-sm text-slate-600 leading-relaxed">
-                        {selectedProduct.prose || selectedProduct.description}
-                      </p>
-                    </div>
-
-                    {/* Pricing Card */}
-                    <div className="p-3.5 rounded-2xl bg-gradient-to-r from-orange-50 via-rose-50/70 to-amber-50 border border-orange-200 space-y-1.5">
-                      <div className="flex items-baseline gap-2.5 flex-wrap">
-                        <span className="text-2xl font-black text-navy-900 tabular-nums">
-                          {formatINR(pricing.finalPrice)}
-                        </span>
-                        <span className="text-sm text-slate-400 line-through tabular-nums">
-                          {formatINR(pricing.listingPrice)}
-                        </span>
-                        <span className="px-2 py-0.5 rounded-md bg-orange-500 text-white text-xs font-extrabold">
-                          {pricing.appDiscountPercent}% App OFF
-                        </span>
-                      </div>
-                      <p className="text-xs text-slate-600">
-                        MRP{' '}
-                        <span className="line-through">
-                          {formatINR(pricing.mrp)}
-                        </span>{' '}
-                        · Listing {formatINR(pricing.listingPrice)} · Extra 4%–8% Discount Applied
-                      </p>
-                    </div>
-
-                    <div className="flex items-center gap-2 text-xs text-slate-600">
-                      <Truck className="w-4 h-4 text-emerald-600 shrink-0" />
-                      <span>
-                        Free Delivery across India · Cash on Delivery available
-                      </span>
+                  {/* Select Category-Smart Size */}
+                  <div className="space-y-1.5">
+                    <p className="text-xs font-bold text-navy-900">
+                      Select {selectedProduct.category} Size:{' '}
+                      <span className="text-orange-600">{activeModalSize}</span>
+                    </p>
+                    <div className="flex flex-wrap gap-1.5">
+                      {sizes.map((sz) => (
+                        <button
+                          key={sz}
+                          type="button"
+                          onClick={() => setModalSize(sz)}
+                          className={`px-3 py-1.5 rounded-xl text-xs font-bold border transition-all cursor-pointer ${
+                            activeModalSize === sz
+                              ? 'bg-navy-900 border-navy-900 text-white shadow-xs'
+                              : 'bg-white border-slate-200 text-navy-900 hover:border-orange-400'
+                          }`}
+                        >
+                          {sz}
+                        </button>
+                      ))}
                     </div>
                   </div>
 
-                  <div className="space-y-3 pt-2">
-                    <div className="flex items-center justify-between">
-                      <span className="text-xs font-bold text-slate-600">
-                        Quantity
-                      </span>
-                      <div className="flex items-center gap-2 border border-slate-200 rounded-xl p-1">
+                  {/* Select Color */}
+                  <div className="space-y-1.5">
+                    <p className="text-xs font-bold text-navy-900">
+                      Select Colour:{' '}
+                      <span className="text-orange-600">{modalColor}</span>
+                    </p>
+                    <div className="flex flex-wrap gap-1.5">
+                      {colors.map((col) => (
                         <button
+                          key={col}
                           type="button"
-                          aria-label="Decrease quantity"
-                          onClick={() => setModalQty((q) => Math.max(1, q - 1))}
-                          className="w-8 h-8 rounded-lg hover:bg-slate-100 flex items-center justify-center cursor-pointer"
+                          onClick={() => setModalColor(col)}
+                          className={`px-2.5 py-1.5 rounded-xl text-xs font-semibold border flex items-center gap-1.5 transition-all cursor-pointer ${
+                            modalColor === col
+                              ? 'bg-orange-50 border-orange-500 text-orange-700 shadow-xs'
+                              : 'bg-white border-slate-200 text-slate-700 hover:border-orange-300'
+                          }`}
                         >
-                          <Minus className="w-4 h-4" />
+                          <span
+                            className={`w-3 h-3 rounded-full shrink-0 ${getColorSwatchClass(
+                              col
+                            )}`}
+                          />
+                          <span>{col}</span>
                         </button>
-                        <span className="w-8 text-center text-sm font-bold tabular-nums">
-                          {modalQty}
-                        </span>
-                        <button
-                          type="button"
-                          aria-label="Increase quantity"
-                          onClick={() =>
-                            setModalQty((q) =>
-                              Math.min(
-                                selectedProduct.stock_quantity || 10,
-                                q + 1
-                              )
-                            )
-                          }
-                          className="w-8 h-8 rounded-lg hover:bg-slate-100 flex items-center justify-center cursor-pointer"
-                        >
-                          <Plus className="w-4 h-4" />
-                        </button>
-                      </div>
+                      ))}
                     </div>
+                  </div>
 
-                    <div className="grid grid-cols-2 gap-3">
+                  {/* Deep Full Product Details & Specifications */}
+                  <div className="p-3.5 rounded-xl bg-slate-50 border border-slate-200/80 space-y-2">
+                    <p className="text-[11px] font-black text-navy-900 uppercase tracking-wide">
+                      Full Product Description &amp; Deep Details
+                    </p>
+                    <p className="text-xs sm:text-sm text-slate-700 leading-relaxed">
+                      {cleanProse}
+                    </p>
+                    <ul className="grid grid-cols-1 gap-1 pt-1 border-t border-slate-200/80 text-[11px] font-semibold text-navy-900">
+                      <li>• Verified Quality Finish &amp; Multi-Point Dispatch Check</li>
+                      <li>• Available Sizes ({sizes.join(', ')}) · Colours ({colors.join(', ')})</li>
+                      <li>• 15%–25% Extra Discount by This App + 7 Days Easy Return &amp; Superfast Refund</li>
+                    </ul>
+                  </div>
+
+                  {/* Pricing Card */}
+                  <div className="p-3.5 rounded-2xl bg-gradient-to-r from-orange-50 via-rose-50/70 to-amber-50 border border-orange-200 space-y-1.5">
+                    <div className="flex items-baseline gap-2.5 flex-wrap">
+                      <span className="text-2xl font-black text-navy-900 tabular-nums">
+                        {formatINR(pricing.finalPrice)}
+                      </span>
+                      <span className="text-sm text-slate-400 line-through tabular-nums">
+                        {formatINR(pricing.listingPrice)}
+                      </span>
+                      <span className="px-2 py-0.5 rounded-md bg-orange-500 text-white text-xs font-extrabold">
+                        {pricing.appDiscountPercent}% OFF by This App
+                      </span>
+                    </div>
+                    <p className="text-xs font-semibold text-slate-600">
+                      MRP{' '}
+                      <span className="line-through">
+                        {formatINR(pricing.mrp)}
+                      </span>{' '}
+                      · 15%–25% Extra Discount by This App Applied
+                    </p>
+                  </div>
+
+                  <div className="flex items-center justify-between gap-2 flex-wrap">
+                    <div className="flex items-center gap-2 text-xs text-slate-600">
+                      <Truck className="w-4 h-4 text-emerald-600 shrink-0" />
+                      <span>Free Delivery · Cash on Delivery</span>
+                    </div>
+                    <div className="flex items-center gap-2 border border-slate-200 rounded-xl p-1">
                       <button
                         type="button"
-                        disabled={selectedProduct.stock_quantity <= 0}
-                        onClick={() => {
-                          onAddToCart(
-                            selectedProduct.id,
-                            modalQty,
-                            modalSize,
-                            modalColor
-                          );
-                          setSelectedProduct(null);
-                        }}
-                        className="h-11 rounded-xl border-2 border-navy-900 text-navy-900 hover:bg-navy-900 hover:text-white text-xs font-bold transition-colors cursor-pointer disabled:opacity-50"
+                        aria-label="Decrease quantity"
+                        onClick={() => setModalQty((q) => Math.max(1, q - 1))}
+                        className="w-7 h-7 rounded-lg hover:bg-slate-100 flex items-center justify-center cursor-pointer"
                       >
-                        Add to Cart
+                        <Minus className="w-3.5 h-3.5" />
                       </button>
+                      <span className="w-6 text-center text-sm font-bold tabular-nums">
+                        {modalQty}
+                      </span>
                       <button
                         type="button"
-                        disabled={selectedProduct.stock_quantity <= 0}
-                        onClick={() => {
-                          const id = selectedProduct.id;
-                          setSelectedProduct(null);
-                          onBuyNow(id, modalQty, modalSize, modalColor);
-                        }}
-                        className="h-11 rounded-xl bg-gradient-to-r from-orange-500 to-rose-500 hover:brightness-110 text-white text-xs font-bold shadow-sm transition-all cursor-pointer disabled:opacity-50"
+                        aria-label="Increase quantity"
+                        onClick={() =>
+                          setModalQty((q) =>
+                            Math.min(selectedProduct.stock_quantity || 10, q + 1)
+                          )
+                        }
+                        className="w-7 h-7 rounded-lg hover:bg-slate-100 flex items-center justify-center cursor-pointer"
                       >
-                        Buy Now
+                        <Plus className="w-3.5 h-3.5" />
                       </button>
                     </div>
                   </div>
                 </div>
+              </div>
+
+              {/* Sticky Raised Modal Bottom Bar (Safe Clearance Above Phone Back/Nav Buttons) */}
+              <div className="px-4 sm:px-6 pt-3 pb-7 sm:pb-5 border-t border-orange-100 bg-white grid grid-cols-2 gap-3 shrink-0 shadow-[0_-4px_16px_rgba(15,27,76,0.06)]">
+                <button
+                  type="button"
+                  disabled={selectedProduct.stock_quantity <= 0}
+                  onClick={() => {
+                    onAddToCart(
+                      selectedProduct.id,
+                      modalQty,
+                      activeModalSize,
+                      modalColor
+                    );
+                    setSelectedProduct(null);
+                  }}
+                  className="h-12 rounded-xl border-2 border-navy-900 text-navy-900 hover:bg-navy-900 hover:text-white text-xs sm:text-sm font-black transition-colors cursor-pointer disabled:opacity-50"
+                >
+                  Add to Cart
+                </button>
+                <button
+                  type="button"
+                  disabled={selectedProduct.stock_quantity <= 0}
+                  onClick={() => {
+                    const id = selectedProduct.id;
+                    setSelectedProduct(null);
+                    onBuyNow(id, modalQty, activeModalSize, modalColor);
+                  }}
+                  className="h-12 rounded-xl bg-gradient-to-r from-orange-500 to-rose-500 hover:brightness-110 text-white text-xs sm:text-sm font-black shadow-md transition-all cursor-pointer disabled:opacity-50"
+                >
+                  Buy Now · {formatINR(pricing.finalPrice * modalQty)}
+                </button>
               </div>
             </div>
           </div>
