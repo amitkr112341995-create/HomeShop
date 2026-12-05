@@ -39,7 +39,7 @@ export const ReferAndEarnModal: React.FC<ReferAndEarnModalProps> = ({
   const mobileTail = (profile.mobile || '9900').slice(-4);
   const referralCode = `HS-${cleanName || 'SHOP'}-${mobileTail}`;
   const shareUrl = `${window.location.origin}/?ref=${encodeURIComponent(referralCode)}`;
-  const shareMessage = `HomeShop par 15%–25% Deals + ₹100 shopping par 10 Thanks Cards + Cash on Delivery! Mere link se join karein (${referralCode}): ${shareUrl}`;
+  const shareMessage = `HomeShop par 25%–40% Deals + ₹100 shopping par 10 Thanks Cards + Cash on Delivery! Mere link se join karein (${referralCode}): ${shareUrl}`;
 
   const handleCopy = async () => {
     try {

@@ -1,12 +1,15 @@
-import React, { useEffect, useMemo, useState } from 'react';
+import React, { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import {
   ArrowLeft,
+  ArrowRight,
   Building2,
   Check,
   CheckCircle2,
   CreditCard,
+  Loader2,
   MapPin,
   Minus,
+  Navigation,
   Palette,
   Plus,
   Ruler,
@@ -29,11 +32,12 @@ import {
   ReturnPolicyType,
   UserProfile,
 } from '../types';
+import { detectCurrentLocation } from '../utils/locationSync';
 import {
   calculateCartSummary,
   formatINR,
   generateRandomOrderDiscountPercent,
-  getSmartSizeOptionsForProduct,
+  getProductVariantRequirements,
   maskAccountNumber,
   maskUpiId,
   stripExternalStoreNames,
@@ -48,6 +52,8 @@ export interface BuyNowRequest {
   nonce: number;
 }
 
+type CheckoutStep = 'cart' | 'options' | 'address' | 'payment' | 'razorpay';
+
 interface CartCheckoutDrawerProps {
   isOpen: boolean;
   onClose: () => void;
@@ -61,6 +67,8 @@ interface CartCheckoutDrawerProps {
   onRemoveItem: (productId: string) => void;
   onPlaceOrder: (order: Order, savedNewAddress?: DeliveryAddress) => void;
   onViewOrders: () => void;
+  isUserLoggedIn?: boolean;
+  onRequireLogin?: () => void;
 }
 
 const CITY_HINTS = [
@@ -72,28 +80,6 @@ const CITY_HINTS = [
   { city: 'Mumbai', district: 'Mumbai', state: 'Maharashtra', pincode: '400001' },
   { city: 'Bengaluru', district: 'Bengaluru Urban', state: 'Karnataka', pincode: '560038' },
   { city: 'Kolkata', district: 'Kolkata', state: 'West Bengal', pincode: '700001' },
-];
-
-const STANDARD_SIZE_OPTIONS = [
-  'Child (2-4Y)',
-  'Child (5-7Y)',
-  'Child (8-12Y)',
-  'S',
-  'M',
-  'L',
-  'XL',
-  'XXL',
-  'XXXL',
-  'Free Size',
-];
-
-const DEFAULT_COLOR_OPTIONS = [
-  'Royal Navy',
-  'Sunset Orange',
-  'Jet Black',
-  'Emerald Green',
-  'Rose Pink',
-  'Pearl White',
 ];
 
 function getColorHex(name: string): string {
@@ -127,17 +113,22 @@ export const CartCheckoutDrawer: React.FC<CartCheckoutDrawerProps> = ({
   onUpdateCartItem,
   onRemoveItem,
   onPlaceOrder,
+  isUserLoggedIn = true,
+  onRequireLogin,
 }) => {
-  const [step, setStep] = useState<'options' | 'cart' | 'checkout' | 'razorpay'>('cart');
+  const [step, setStep] = useState<CheckoutStep>('cart');
   const [activeProductId, setActiveProductId] = useState<string | null>(null);
+  const bodyScrollRef = useRef<HTMLDivElement>(null);
+  const productsRef = useRef<Product[]>(products);
+  productsRef.current = products;
 
-  // Return Policy & Variants State
+  // Step 1: Return Policy & Variants State
   const [selectedColor, setSelectedColor] = useState('');
   const [selectedSize, setSelectedSize] = useState('');
   const [returnPolicy, setReturnPolicy] =
     useState<ReturnPolicyType>('ALL_ISSUE_EASY');
 
-  // Existing customer address selection vs new address form
+  // Step 2: Saved Address vs New Address Form
   const hasExistingAddresses = profile.addresses.length > 0;
   const [selectedAddressId, setSelectedAddressId] = useState<string>(
     profile.addresses.find((a) => a.isDefault)?.id ||
@@ -148,7 +139,6 @@ export const CartCheckoutDrawer: React.FC<CartCheckoutDrawerProps> = ({
     !hasExistingAddresses
   );
 
-  // Detailed First-Time Address Fields
   const [fullName, setFullName] = useState(profile.fullName || '');
   const [mobile, setMobile] = useState(profile.mobile || '');
   const [street, setStreet] = useState('');
@@ -159,6 +149,7 @@ export const CartCheckoutDrawer: React.FC<CartCheckoutDrawerProps> = ({
   const [stateName, setStateName] = useState('');
   const [pincode, setPincode] = useState('');
 
+  // Step 3: Payment State
   const [paymentMethod, setPaymentMethod] = useState<PaymentMethod>('COD');
   const [onlineMode, setOnlineMode] = useState<'UPI' | 'BANK_LINK'>('UPI');
   const [sandboxUpi, setSandboxUpi] = useState(
@@ -182,37 +173,59 @@ export const CartCheckoutDrawer: React.FC<CartCheckoutDrawerProps> = ({
   );
   const [formError, setFormError] = useState('');
   const [processingPayment, setProcessingPayment] = useState(false);
+  const [syncingAddressLoc, setSyncingAddressLoc] = useState(false);
+  const [locSyncFeedback, setLocSyncFeedback] = useState('');
 
-  // Roll a fresh 15%-20% random order discount whenever drawer opens + Buy Now jumps directly to Checkout
+  // Scroll drawer body to top whenever wizard step changes
+  useEffect(() => {
+    bodyScrollRef.current?.scrollTo({ top: 0, behavior: 'auto' });
+  }, [step]);
+
+  const buyNowNonce = buyNowRequest?.nonce ?? null;
+
+  // Buy Now begins at Guided Step 1 ('options') ONLY when drawer opens or new Buy Now triggers (never reset during background sync!)
   useEffect(() => {
     if (!isOpen) return;
     setOrderRandomDiscountPercent(generateRandomOrderDiscountPercent());
     if (buyNowRequest) {
-      const prod = products.find((p) => p.id === buyNowRequest.productId);
+      const prod = productsRef.current.find((p) => p.id === buyNowRequest.productId);
+      const req = prod
+        ? getProductVariantRequirements(
+            prod.category,
+            prod.title,
+            prod.sizes || [],
+            prod.colors || []
+          )
+        : null;
       setActiveProductId(buyNowRequest.productId);
       setSelectedColor(
-        buyNowRequest.selectedColor ||
-          prod?.colors?.[0] ||
-          DEFAULT_COLOR_OPTIONS[0]
+        req?.needsColor
+          ? buyNowRequest.selectedColor || req.colors[0] || ''
+          : ''
       );
       setSelectedSize(
-        buyNowRequest.selectedSize ||
-          (prod
-            ? getSmartSizeOptionsForProduct(prod.category, prod.title)[0]
-            : 'Standard')
+        req?.needsSize
+          ? buyNowRequest.selectedSize || req.sizes[0] || ''
+          : ''
       );
       setReturnPolicy('ALL_ISSUE_EASY');
-      setStep('checkout');
+      setStep('options');
       setFormError('');
     } else {
+      setActiveProductId(null);
       setStep('cart');
+      setFormError('');
     }
-  }, [isOpen, buyNowRequest, products]);
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [isOpen, buyNowNonce]);
 
-  // Keep address mode synchronized with profile.addresses
+  // Keep address mode synchronized with profile.addresses when profile addresses change
   useEffect(() => {
     if (profile.addresses.length > 0) {
-      if (!selectedAddressId || !profile.addresses.some((a) => a.id === selectedAddressId)) {
+      if (
+        !selectedAddressId ||
+        !profile.addresses.some((a) => a.id === selectedAddressId)
+      ) {
         const def =
           profile.addresses.find((a) => a.isDefault) || profile.addresses[0];
         setSelectedAddressId(def.id);
@@ -222,13 +235,42 @@ export const CartCheckoutDrawer: React.FC<CartCheckoutDrawerProps> = ({
       setSelectedAddressId('');
       setUseNewAddressForm(true);
     }
-  }, [profile.addresses, selectedAddressId]);
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [profile.addresses]);
 
   useEffect(() => {
     if (!fullName && profile.fullName) setFullName(profile.fullName);
     if (!mobile && profile.mobile) setMobile(profile.mobile);
     if (!bankHolderName && profile.fullName) setBankHolderName(profile.fullName);
   }, [profile.fullName, profile.mobile, fullName, mobile, bankHolderName]);
+
+  const handleBackStep = useCallback(() => {
+    setFormError('');
+    if (step === 'razorpay') {
+      setStep('payment');
+    } else if (step === 'payment') {
+      setStep('address');
+    } else if (step === 'address') {
+      if (buyNowRequest || activeProductId) {
+        setStep('options');
+      } else {
+        setStep('cart');
+      }
+    } else {
+      onClose();
+    }
+  }, [step, buyNowRequest, activeProductId, onClose]);
+
+  // 1-step hardware Back button listener while drawer is open
+  useEffect(() => {
+    if (!isOpen) return;
+    const onCartBackStep = () => {
+      handleBackStep();
+    };
+    window.addEventListener('homeshop:cart-back-step', onCartBackStep);
+    return () =>
+      window.removeEventListener('homeshop:cart-back-step', onCartBackStep);
+  }, [isOpen, handleBackStep]);
 
   const activeBuyNowProduct = useMemo(
     () => products.find((p) => p.id === activeProductId) || null,
@@ -280,19 +322,24 @@ export const CartCheckoutDrawer: React.FC<CartCheckoutDrawerProps> = ({
 
   if (!isOpen) return null;
 
-  const availableColors = Array.from(
-    new Set([
-      ...(activeBuyNowProduct?.colors || []),
-      ...DEFAULT_COLOR_OPTIONS,
-    ])
-  ).slice(0, 8);
-
-  const availableSizes = activeBuyNowProduct
-    ? getSmartSizeOptionsForProduct(
+  const variantRequirements = activeBuyNowProduct
+    ? getProductVariantRequirements(
         activeBuyNowProduct.category,
-        stripExternalStoreNames(activeBuyNowProduct.title)
+        activeBuyNowProduct.title,
+        activeBuyNowProduct.sizes || [],
+        activeBuyNowProduct.colors || []
       )
-    : STANDARD_SIZE_OPTIONS;
+    : {
+        needsSize: false,
+        sizeLabel: '',
+        sizes: [],
+        needsColor: false,
+        colorLabel: '',
+        colors: [],
+      };
+
+  const availableColors = variantRequirements.colors;
+  const availableSizes = variantRequirements.sizes;
 
   const applyCityHint = (hint: (typeof CITY_HINTS)[number]) => {
     setCity(hint.city);
@@ -300,18 +347,53 @@ export const CartCheckoutDrawer: React.FC<CartCheckoutDrawerProps> = ({
     setStateName(hint.state);
     setPincode(hint.pincode);
     setFormError('');
+    setLocSyncFeedback('');
   };
 
-  const handleConfirmOptions = () => {
+  const handleAutoSyncAddressLocation = async () => {
+    setSyncingAddressLoc(true);
+    setFormError('');
+    setLocSyncFeedback('');
+    const detected = await detectCurrentLocation();
+    if (detected && (detected.city || detected.state || detected.location)) {
+      if (detected.city) setCity(detected.city);
+      if (detected.district || detected.city) {
+        setDistrict(detected.district || detected.city);
+      }
+      if (detected.state) setStateName(detected.state);
+      if (detected.pincode) setPincode(detected.pincode);
+      if (detected.streetHint && !street.trim()) {
+        setStreet(detected.streetHint);
+      }
+      setLocSyncFeedback(
+        `Synced: ${detected.location}${detected.pincode ? ` - ${detected.pincode}` : ''}`
+      );
+    } else {
+      setFormError('Location permission allow karein ya neeche City/PIN fill karein.');
+    }
+    setSyncingAddressLoc(false);
+  };
+
+  // Step 1 -> Step 2 (Delivery Address)
+  const handleNextFromOptions = () => {
     if (activeProductId) {
       onUpdateCartItem(activeProductId, {
-        selectedColor: selectedColor || availableColors[0],
-        selectedSize: selectedSize || availableSizes[0],
+        selectedColor: variantRequirements.needsColor
+          ? selectedColor || availableColors[0]
+          : undefined,
+        selectedSize: variantRequirements.needsSize
+          ? selectedSize || availableSizes[0]
+          : undefined,
         returnPolicy,
       });
     }
+    if (!isUserLoggedIn && onRequireLogin) {
+      onRequireLogin();
+      return;
+    }
     setFormError('');
-    setStep('checkout');
+    window.dispatchEvent(new CustomEvent('homeshop:push-back-guard'));
+    setStep('address');
   };
 
   const getSelectedOrNewAddress = (): {
@@ -333,20 +415,8 @@ export const CartCheckoutDrawer: React.FC<CartCheckoutDrawerProps> = ({
       setFormError('Please enter a valid 10-digit Indian mobile number.');
       return { address: null, isNew: true };
     }
-    if (!street.trim() || street.trim().length < 4) {
+    if (!street.trim() || street.trim().length < 3) {
       setFormError('Please enter House No., Village, Colony or Street.');
-      return { address: null, isNew: true };
-    }
-    if (!landmark.trim()) {
-      setFormError('Please enter Near / Landmark (e.g. Near Shiv Mandir).');
-      return { address: null, isNew: true };
-    }
-    if (!block.trim()) {
-      setFormError('Please enter Block / Tehsil name.');
-      return { address: null, isNew: true };
-    }
-    if (!district.trim()) {
-      setFormError('Please enter District name.');
       return { address: null, isNew: true };
     }
     if (!city.trim() || !stateName.trim()) {
@@ -364,9 +434,9 @@ export const CartCheckoutDrawer: React.FC<CartCheckoutDrawerProps> = ({
       fullName: fullName.trim(),
       mobile: mobile.trim(),
       street: street.trim(),
-      landmark: landmark.trim(),
-      block: block.trim(),
-      district: district.trim(),
+      landmark: landmark.trim() || 'Main Road',
+      block: block.trim() || city.trim(),
+      district: district.trim() || city.trim(),
       city: city.trim(),
       state: stateName.trim(),
       pincode: pincode.trim(),
@@ -375,9 +445,30 @@ export const CartCheckoutDrawer: React.FC<CartCheckoutDrawerProps> = ({
     return { address: built, isNew: true };
   };
 
+  // Step 2 -> Step 3 (Confirm Order & Payment)
+  const proceedFromAddress = () => {
+    if (!isUserLoggedIn && onRequireLogin) {
+      onRequireLogin();
+      return;
+    }
+    const { address } = getSelectedOrNewAddress();
+    if (!address) return;
+    setFormError('');
+    window.dispatchEvent(new CustomEvent('homeshop:push-back-guard'));
+    setStep('payment');
+  };
+
+  const handleNextFromAddress = (e: React.FormEvent) => {
+    e.preventDefault();
+    proceedFromAddress();
+  };
+
   const finalizeOrder = (method: PaymentMethod, paymentRef?: string) => {
     const { address, isNew } = getSelectedOrNewAddress();
-    if (!address) return;
+    if (!address) {
+      setStep('address');
+      return;
+    }
 
     const orderId = `HS-2026-${Math.floor(1000 + Math.random() * 9000)}`;
     const newOrder: Order = {
@@ -389,18 +480,26 @@ export const CartCheckoutDrawer: React.FC<CartCheckoutDrawerProps> = ({
       delivery_address: address,
       items: summary.lineItems.map((line) => {
         const cartEntry = cart.find((c) => c.productId === line.product.id);
+        const itemReq = getProductVariantRequirements(
+          line.product.category,
+          line.product.title,
+          line.product.sizes || [],
+          line.product.colors || []
+        );
         return {
           productId: line.product.id,
           title: stripExternalStoreNames(line.product.title),
           category: line.product.category,
           image_url: line.product.image_url,
           quantity: line.quantity,
-          selectedSize:
-            cartEntry?.selectedSize ||
-            (line.product.id === activeProductId ? selectedSize : line.product.sizes?.[0]),
-          selectedColor:
-            cartEntry?.selectedColor ||
-            (line.product.id === activeProductId ? selectedColor : line.product.colors?.[0]),
+          selectedSize: itemReq.needsSize
+            ? cartEntry?.selectedSize ||
+              (line.product.id === activeProductId ? selectedSize : itemReq.sizes[0])
+            : undefined,
+          selectedColor: itemReq.needsColor
+            ? cartEntry?.selectedColor ||
+              (line.product.id === activeProductId ? selectedColor : itemReq.colors[0])
+            : undefined,
           returnPolicy,
           listing_price: line.pricing.listingPrice,
           app_discount_percent: line.pricing.appDiscountPercent,
@@ -427,22 +526,22 @@ export const CartCheckoutDrawer: React.FC<CartCheckoutDrawerProps> = ({
     onClose();
   };
 
-  const handleProceedOrder = (e: React.FormEvent) => {
-    e.preventDefault();
+  // Step 3 -> Direct Confirm & Place Order (COD OR Inline UPI / Bank Link)
+  const handleConfirmPlaceOrder = () => {
     const { address } = getSelectedOrNewAddress();
-    if (!address) return;
-    setFormError('');
+    if (!address) {
+      setStep('address');
+      return;
+    }
 
     if (paymentMethod === 'COD') {
+      setFormError('');
       finalizeOrder('COD', 'COD-VERIFY');
-    } else {
-      setStep('razorpay');
+      return;
     }
-  };
 
-  const handleSimulateRazorpay = () => {
     if (onlineMode === 'UPI') {
-      if (!sandboxUpi.includes('@')) {
+      if (!sandboxUpi.trim() || !sandboxUpi.includes('@')) {
         setFormError('Enter a valid UPI ID (e.g. name@okicici).');
         return;
       }
@@ -452,7 +551,7 @@ export const CartCheckoutDrawer: React.FC<CartCheckoutDrawerProps> = ({
         setProcessingPayment(false);
         const ref = `RZP-UPI-${Math.floor(100000 + Math.random() * 900000)}`;
         finalizeOrder('ONLINE_UPI_RAZORPAY', ref);
-      }, 700);
+      }, 400);
     } else {
       if (!bankHolderName.trim() || !bankName.trim()) {
         setFormError('Please enter Account Holder Name and Bank Name.');
@@ -472,182 +571,312 @@ export const CartCheckoutDrawer: React.FC<CartCheckoutDrawerProps> = ({
         setProcessingPayment(false);
         const ref = `BNK-${bankName.trim().slice(0, 4).toUpperCase()}-${bankAccountNumber.slice(-4)}`;
         finalizeOrder('ONLINE_UPI_RAZORPAY', ref);
-      }, 750);
+      }, 450);
     }
   };
 
-  const handleBackStep = () => {
-    if (step === 'razorpay') {
-      setStep('checkout');
-    } else if (step === 'checkout') {
-      if (buyNowRequest) {
-        onClose();
-      } else {
-        setStep('cart');
-      }
-    }
-  };
+  const wizardStepNumber =
+    step === 'options' ? 1 : step === 'address' ? 2 : step === 'payment' || step === 'razorpay' ? 3 : 0;
 
   return (
     <div
       role="dialog"
       aria-modal="true"
-      aria-label="Shopping Cart and Buy Now Checkout"
+      aria-label="Shopping Cart and 3-Step Buy Now Checkout"
       onClick={onClose}
-      className="fixed inset-0 z-50 bg-navy-950/60 backdrop-blur-xs flex justify-end"
+      className="fixed inset-0 z-50 bg-navy-950/60 backdrop-blur-xs flex justify-end overflow-hidden"
     >
       <div
         onClick={(e) => e.stopPropagation()}
-        className="w-full max-w-lg bg-white h-full flex flex-col shadow-2xl border-l border-orange-200"
+        className="w-full max-w-lg bg-white h-dvh max-h-[100dvh] overflow-hidden flex flex-col shadow-2xl border-l border-orange-200"
       >
-        {/* Drawer Header */}
-        <div className="px-5 py-4 border-b border-orange-100 flex items-center justify-between gap-3 bg-gradient-to-r from-orange-50/70 via-white to-indigo-50/70">
-          <div className="flex items-center gap-2.5">
-            {(step === 'checkout' || step === 'razorpay') && (
-              <button
-                type="button"
-                aria-label="Back"
-                onClick={handleBackStep}
-                className="w-9 h-9 rounded-xl hover:bg-orange-100 flex items-center justify-center text-navy-900 cursor-pointer"
-              >
-                <ArrowLeft className="w-4.5 h-4.5" />
-              </button>
-            )}
-            <div>
-              <h2 className="text-base font-extrabold text-navy-900">
-                {step === 'options' && 'Select Colour, Size & Return Policy'}
-                {step === 'cart' && `Shopping Cart (${summary.totalItems})`}
-                {step === 'checkout' && 'Delivery Address & Confirm Order'}
-                {step === 'razorpay' && 'Online Payment Verification'}
-              </h2>
-              <p className="text-[11px] text-slate-500">
-                {step === 'options' &&
-                  'Wrong/Defected Return choose karne par Extra 3% kam lagega!'}
-                {step === 'cart' &&
-                  `Random ${summary.avgDiscountPercent}% Order Discount active (15%–25% Extra by This App)`}
-                {step === 'checkout' &&
-                  (hasExistingAddresses
-                    ? 'Existing Customer: Address tick/select karein ya naya jodein'
-                    : 'First Time Order: Landmark, Block & District details bharein')}
-                {step === 'razorpay' && 'Instant UPI & Bank Link Payment Verification'}
-              </p>
+        {/* Drawer Header (Always Pinned with Back + Quick Next) */}
+        <div className="px-3.5 sm:px-5 py-2.5 sm:py-3 border-b border-orange-100 bg-gradient-to-r from-orange-50/70 via-white to-indigo-50/70 space-y-2 shrink-0">
+          <div className="flex items-center justify-between gap-2">
+            <div className="flex items-center gap-2 min-w-0">
+              {step !== 'cart' && (
+                <button
+                  type="button"
+                  aria-label="Back to previous step"
+                  onClick={handleBackStep}
+                  className="w-8 h-8 rounded-xl bg-white border border-orange-200 hover:bg-orange-100 flex items-center justify-center text-navy-900 shrink-0 cursor-pointer"
+                >
+                  <ArrowLeft className="w-4 h-4" />
+                </button>
+              )}
+              <div className="min-w-0">
+                <h2 className="text-xs sm:text-base font-extrabold text-navy-900 truncate">
+                  {step === 'cart' && `Shopping Cart (${summary.totalItems})`}
+                  {step === 'options' && 'Step 1 of 3 · Variant & Return Policy'}
+                  {step === 'address' && 'Step 2 of 3 · Delivery Address'}
+                  {step === 'payment' && 'Step 3 of 3 · Confirm Order & Pay'}
+                  {step === 'razorpay' && 'Step 3 of 3 · Confirm Order & Pay'}
+                </h2>
+                <p className="text-[10px] sm:text-[11px] text-slate-500 truncate">
+                  {step === 'cart' &&
+                    `Random ${summary.avgDiscountPercent}% Order Discount active (25%–40% OFF)`}
+                  {step === 'options' &&
+                    'Colour, smart size & policy select karke Next dabayein'}
+                  {step === 'address' &&
+                    (hasExistingAddresses
+                      ? 'Address chunein ya fill karke Next dabayein'
+                      : 'Delivery address & PIN details bhar kar Next dabayein')}
+                  {(step === 'payment' || step === 'razorpay') &&
+                    'COD ya UPI/Bank chunein aur Confirm & Place Order dabayein'}
+                </p>
+              </div>
             </div>
+
+            <button
+              type="button"
+              aria-label="Close drawer"
+              onClick={onClose}
+              className="w-8 h-8 rounded-xl hover:bg-orange-100 flex items-center justify-center text-slate-500 shrink-0 cursor-pointer"
+            >
+              <X className="w-5 h-5" />
+            </button>
           </div>
 
-          <button
-            type="button"
-            aria-label="Close drawer"
-            onClick={onClose}
-            className="w-9 h-9 rounded-xl hover:bg-orange-100 flex items-center justify-center text-slate-500 cursor-pointer"
-          >
-            <X className="w-5 h-5" />
-          </button>
+          {/* 3-Step Visual Wizard Indicator (All 3 icons directly navigate to their step page) */}
+          {wizardStepNumber > 0 && (
+            <div className="space-y-2">
+              <div className="grid grid-cols-3 gap-1.5 text-[10px] font-black">
+                {[
+                  { num: 1, label: '1. Variant & Policy' },
+                  { num: 2, label: '2. Address' },
+                  { num: 3, label: '3. Confirm Order' },
+                ].map((item) => {
+                  const done = wizardStepNumber > item.num;
+                  const current = wizardStepNumber === item.num;
+                  return (
+                    <button
+                      key={item.num}
+                      type="button"
+                      onClick={() => {
+                        if (step === 'options' && activeProductId) {
+                          onUpdateCartItem(activeProductId, {
+                            selectedColor: variantRequirements.needsColor
+                              ? selectedColor || availableColors[0]
+                              : undefined,
+                            selectedSize: variantRequirements.needsSize
+                              ? selectedSize || availableSizes[0]
+                              : undefined,
+                            returnPolicy,
+                          });
+                        }
+                        setFormError('');
+                        if (item.num === 1) {
+                          setStep('options');
+                        } else if (item.num === 2) {
+                          window.dispatchEvent(new CustomEvent('homeshop:push-back-guard'));
+                          setStep('address');
+                        } else if (item.num === 3) {
+                          window.dispatchEvent(new CustomEvent('homeshop:push-back-guard'));
+                          setStep('payment');
+                        }
+                      }}
+                      className={`px-2 py-1.5 rounded-lg border text-center truncate transition-colors cursor-pointer ${
+                        current
+                          ? 'bg-gradient-to-r from-orange-500 to-rose-500 text-white border-orange-500 shadow-2xs'
+                          : done
+                          ? 'bg-emerald-50 text-emerald-700 border-emerald-300'
+                          : 'bg-slate-50 text-slate-600 border-slate-200 hover:border-orange-400'
+                      }`}
+                    >
+                      {item.label}
+                    </button>
+                  );
+                })}
+              </div>
+
+              {/* Raised Top-Position Next / Confirm CTA Bar (High up on mobile for effortless tapping) */}
+              {step === 'options' && (
+                <button
+                  type="button"
+                  onClick={handleNextFromOptions}
+                  className="w-full h-10 rounded-xl bg-gradient-to-r from-orange-500 via-rose-500 to-navy-900 hover:brightness-110 text-white font-extrabold text-xs sm:text-sm shadow-md flex items-center justify-center gap-2 cursor-pointer active:scale-[0.99] transition-transform"
+                >
+                  <span>Next: Delivery Address · {formatINR(summary.finalPayable)}</span>
+                  <ArrowRight className="w-4 h-4 shrink-0" />
+                </button>
+              )}
+
+              {step === 'address' && (
+                <div className="space-y-1.5">
+                  <div className="grid grid-cols-3 gap-1.5">
+                    <button
+                      type="button"
+                      onClick={handleBackStep}
+                      className="col-span-1 h-10 rounded-xl bg-slate-100 hover:bg-slate-200 text-navy-900 font-bold text-xs flex items-center justify-center gap-1 cursor-pointer"
+                    >
+                      <ArrowLeft className="w-3.5 h-3.5" />
+                      <span>Back</span>
+                    </button>
+                    <button
+                      type="button"
+                      onClick={proceedFromAddress}
+                      className="col-span-2 h-10 rounded-xl bg-gradient-to-r from-orange-500 via-rose-500 to-navy-900 hover:brightness-110 text-white font-extrabold text-xs sm:text-sm shadow-md flex items-center justify-center gap-1.5 cursor-pointer active:scale-[0.99] transition-transform"
+                    >
+                      <span>Next: Confirm Order</span>
+                      <ArrowRight className="w-4 h-4 shrink-0" />
+                    </button>
+                  </div>
+                  {formError && (
+                    <p className="text-[11px] font-bold text-rose-600 bg-rose-50 border border-rose-200 rounded-lg px-2.5 py-1">
+                      {formError}
+                    </p>
+                  )}
+                </div>
+              )}
+
+              {(step === 'payment' || step === 'razorpay') && (
+                <div className="space-y-1.5">
+                  <div className="grid grid-cols-3 gap-1.5">
+                    <button
+                      type="button"
+                      onClick={handleBackStep}
+                      className="col-span-1 h-10 rounded-xl bg-slate-100 hover:bg-slate-200 text-navy-900 font-bold text-xs flex items-center justify-center gap-1 cursor-pointer"
+                    >
+                      <ArrowLeft className="w-3.5 h-3.5" />
+                      <span>Back</span>
+                    </button>
+                    <button
+                      type="button"
+                      disabled={processingPayment}
+                      onClick={handleConfirmPlaceOrder}
+                      className="col-span-2 h-10 rounded-xl bg-gradient-to-r from-emerald-600 via-teal-600 to-navy-900 hover:brightness-110 text-white font-extrabold text-xs sm:text-sm shadow-md flex items-center justify-center gap-1.5 cursor-pointer disabled:opacity-60 active:scale-[0.99] transition-transform"
+                    >
+                      <CheckCircle2 className="w-4 h-4 shrink-0" />
+                      <span>
+                        {processingPayment
+                          ? 'Confirming Order...'
+                          : `Confirm & Place Order · ${formatINR(summary.finalPayable)}`}
+                      </span>
+                    </button>
+                  </div>
+                  {formError && (
+                    <p className="text-[11px] font-bold text-rose-600 bg-rose-50 border border-rose-200 rounded-lg px-2.5 py-1">
+                      {formError}
+                    </p>
+                  )}
+                </div>
+              )}
+            </div>
+          )}
         </div>
 
-        {/* Drawer Body */}
-        <div className="flex-1 overflow-y-auto p-4 sm:p-5 space-y-5">
-          {/* STEP: BUY NOW OPTIONS (Colour -> Size (Child..XXXL) -> Return Policy (-3% on Wrong/Defected)) */}
-          {step === 'options' && activeBuyNowProduct && (
-            <div className="space-y-5">
-              {/* Product Preview Card */}
-              <div className="p-3.5 rounded-2xl bg-gradient-to-r from-orange-50 via-white to-sky-50 border border-orange-200 flex items-center gap-3">
-                <div className="w-18 h-18 rounded-xl overflow-hidden border border-orange-200 bg-white shrink-0">
-                  <ProductIllustration
-                    imageUrl={activeBuyNowProduct.image_url}
-                    title={activeBuyNowProduct.title}
-                    className="!p-1"
-                  />
+        {/* Drawer Body (One Focused Page per Step — Independent Scroll Area) */}
+        <div
+          ref={bodyScrollRef}
+          className="min-h-0 flex-1 overflow-y-auto overscroll-contain p-3.5 sm:p-5 space-y-3.5"
+        >
+          {/* STEP 1 OF 3: PRODUCT OPTIONS (Colour, Category-Smart Size & Return Policy) */}
+          {step === 'options' && (
+            <div className="space-y-4">
+              {activeBuyNowProduct && (
+                <div className="p-3.5 rounded-2xl bg-gradient-to-r from-orange-50 via-white to-sky-50 border border-orange-200 flex items-center gap-3">
+                  <div className="w-18 h-18 rounded-xl overflow-hidden border border-orange-200 bg-white shrink-0">
+                    <ProductIllustration
+                      imageUrl={activeBuyNowProduct.image_url}
+                      title={stripExternalStoreNames(activeBuyNowProduct.title)}
+                      className="!p-1"
+                    />
+                  </div>
+                  <div className="min-w-0 flex-1">
+                    <span className="text-[10px] font-bold text-orange-600 uppercase">
+                      {activeBuyNowProduct.category}
+                    </span>
+                    <h3 className="text-sm font-bold text-navy-900 line-clamp-2 leading-snug">
+                      {stripExternalStoreNames(activeBuyNowProduct.title)}
+                    </h3>
+                    <p className="text-xs font-extrabold text-emerald-700 mt-0.5 tabular-nums">
+                      Payable: {formatINR(summary.finalPayable)}
+                      {summary.extraWrongDefectedDiscount > 0 && (
+                        <span className="ml-1.5 text-[10px] text-rose-600">
+                          (Extra 3% OFF!)
+                        </span>
+                      )}
+                    </p>
+                  </div>
                 </div>
-                <div className="min-w-0 flex-1">
-                  <span className="text-[10px] font-bold text-orange-600 uppercase">
-                    {activeBuyNowProduct.category}
-                  </span>
-                  <h3 className="text-sm font-bold text-navy-900 line-clamp-2 leading-snug">
-                    {activeBuyNowProduct.title}
-                  </h3>
-                  <p className="text-xs font-extrabold text-emerald-700 mt-0.5 tabular-nums">
-                    Payable: {formatINR(summary.finalPayable)}
-                    {summary.extraWrongDefectedDiscount > 0 && (
-                      <span className="ml-1.5 text-[10px] text-rose-600">
-                        (Extra 3% OFF applied!)
-                      </span>
-                    )}
-                  </p>
-                </div>
-              </div>
+              )}
 
-              {/* 1. Select Colour */}
-              <div className="space-y-2">
-                <label className="text-xs font-extrabold text-navy-900 flex items-center gap-1.5">
-                  <Palette className="w-4 h-4 text-orange-500" />
-                  <span>1. Select Colour:</span>
-                  <span className="text-orange-600">{selectedColor}</span>
-                </label>
-                <div className="flex flex-wrap gap-2">
-                  {availableColors.map((col) => {
-                    const active = selectedColor === col;
-                    return (
-                      <button
-                        key={col}
-                        type="button"
-                        onClick={() => setSelectedColor(col)}
-                        className={`px-3 py-1.5 rounded-xl text-xs font-bold border flex items-center gap-1.5 transition-all cursor-pointer ${
-                          active
-                            ? 'bg-orange-50 border-orange-500 text-orange-700 ring-2 ring-orange-200'
-                            : 'bg-white border-slate-200 text-slate-700 hover:border-orange-300'
-                        }`}
-                      >
-                        <span
-                          className="w-3.5 h-3.5 rounded-full border border-slate-300 shrink-0"
-                          style={{ backgroundColor: getColorHex(col) }}
-                        />
-                        <span>{col}</span>
-                        {active && <Check className="w-3.5 h-3.5 text-orange-600" />}
-                      </button>
-                    );
-                  })}
+              {/* 1. Select Colour (ONLY if product actually has colour options) */}
+              {variantRequirements.needsColor && availableColors.length > 0 && (
+                <div className="space-y-2">
+                  <label className="text-xs font-extrabold text-navy-900 flex items-center gap-1.5">
+                    <Palette className="w-4 h-4 text-orange-500" />
+                    <span>{variantRequirements.colorLabel || 'Select Colour'}:</span>
+                    <span className="text-orange-600">{selectedColor}</span>
+                  </label>
+                  <div className="flex flex-wrap gap-1.5">
+                    {availableColors.map((col) => {
+                      const active = selectedColor === col;
+                      return (
+                        <button
+                          key={col}
+                          type="button"
+                          onClick={() => setSelectedColor(col)}
+                          className={`px-2.5 py-1.5 rounded-xl text-xs font-bold border flex items-center gap-1.5 cursor-pointer ${
+                            active
+                              ? 'bg-orange-50 border-orange-500 text-orange-700 ring-2 ring-orange-200'
+                              : 'bg-white border-slate-200 text-slate-700 hover:border-orange-300'
+                          }`}
+                        >
+                          <span
+                            className="w-3.5 h-3.5 rounded-full border border-slate-300 shrink-0"
+                            style={{ backgroundColor: getColorHex(col) }}
+                          />
+                          <span>{col}</span>
+                          {active && <Check className="w-3.5 h-3.5 text-orange-600" />}
+                        </button>
+                      );
+                    })}
+                  </div>
                 </div>
-              </div>
+              )}
 
-              {/* 2. Select Size (Child, S, M, L, XL, XXL, XXXL etc.) */}
-              <div className="space-y-2">
-                <label className="text-xs font-extrabold text-navy-900 flex items-center gap-1.5">
-                  <Ruler className="w-4 h-4 text-indigo-600" />
-                  <span>2. Select Size (Child / S / M / L / XL / XXXL):</span>
-                  <span className="text-indigo-700">{selectedSize}</span>
-                </label>
-                <div className="flex flex-wrap gap-1.5">
-                  {availableSizes.map((sz) => {
-                    const active = selectedSize === sz;
-                    return (
-                      <button
-                        key={sz}
-                        type="button"
-                        onClick={() => setSelectedSize(sz)}
-                        className={`px-3 py-1.5 rounded-xl text-xs font-bold border transition-all cursor-pointer ${
-                          active
-                            ? 'bg-navy-900 border-navy-900 text-white shadow-xs'
-                            : 'bg-white border-slate-200 text-navy-900 hover:border-orange-400'
-                        }`}
-                      >
-                        {sz}
-                      </button>
-                    );
-                  })}
+              {/* 2. Select Smart Size (ONLY if product requires size/storage/pack) */}
+              {variantRequirements.needsSize && availableSizes.length > 0 && (
+                <div className="space-y-2">
+                  <label className="text-xs font-extrabold text-navy-900 flex items-center gap-1.5">
+                    <Ruler className="w-4 h-4 text-indigo-600" />
+                    <span>{variantRequirements.sizeLabel || 'Select Size'}:</span>
+                    <span className="text-indigo-700">{selectedSize}</span>
+                  </label>
+                  <div className="flex flex-wrap gap-1.5">
+                    {availableSizes.map((sz) => {
+                      const active = selectedSize === sz;
+                      return (
+                        <button
+                          key={sz}
+                          type="button"
+                          onClick={() => setSelectedSize(sz)}
+                          className={`px-3 py-1.5 rounded-xl text-xs font-bold border cursor-pointer ${
+                            active
+                              ? 'bg-navy-900 border-navy-900 text-white shadow-xs'
+                              : 'bg-white border-slate-200 text-navy-900 hover:border-orange-400'
+                          }`}
+                        >
+                          {sz}
+                        </button>
+                      );
+                    })}
+                  </div>
                 </div>
-              </div>
+              )}
 
               {/* 3. Select Return Policy */}
-              <div className="space-y-2.5">
+              <div className="space-y-2">
                 <label className="text-xs font-extrabold text-navy-900 flex items-center gap-1.5">
                   <ShieldCheck className="w-4 h-4 text-emerald-600" />
-                  <span>3. Select Return Policy:</span>
+                  <span>Select Return Policy:</span>
                 </label>
 
                 <button
                   type="button"
                   onClick={() => setReturnPolicy('ALL_ISSUE_EASY')}
-                  className={`w-full text-left p-3.5 rounded-2xl border-2 transition-all cursor-pointer flex items-start gap-3 ${
+                  className={`w-full text-left p-3 rounded-2xl border-2 cursor-pointer flex items-start gap-3 ${
                     returnPolicy === 'ALL_ISSUE_EASY'
                       ? 'border-navy-900 bg-indigo-50/60 shadow-xs'
                       : 'border-slate-200 hover:border-slate-300 bg-white'
@@ -667,14 +896,14 @@ export const CartCheckoutDrawer: React.FC<CartCheckoutDrawerProps> = ({
                   <div className="flex-1">
                     <div className="flex items-center justify-between gap-2">
                       <span className="text-xs sm:text-sm font-extrabold text-navy-900">
-                        All Issue Easy Reply &amp; Return
+                        7 Days Easy Return (All Issues)
                       </span>
-                      <span className="text-[11px] font-bold text-slate-600">
-                        Standard Price
+                      <span className="text-[11px] font-bold text-emerald-700">
+                        Superfast Refund
                       </span>
                     </div>
                     <p className="text-[11px] text-slate-500 mt-0.5">
-                      Size, colour, fit ya kisi bhi issue par aasaan return &amp; fast reply support.
+                      Size, colour, fit ya kisi bhi issue par aasaan 7-day return &amp; instant refund.
                     </p>
                   </div>
                 </button>
@@ -682,7 +911,7 @@ export const CartCheckoutDrawer: React.FC<CartCheckoutDrawerProps> = ({
                 <button
                   type="button"
                   onClick={() => setReturnPolicy('WRONG_DEFECTED_ONLY')}
-                  className={`w-full text-left p-3.5 rounded-2xl border-2 transition-all cursor-pointer flex items-start gap-3 ${
+                  className={`w-full text-left p-3 rounded-2xl border-2 cursor-pointer flex items-start gap-3 ${
                     returnPolicy === 'WRONG_DEFECTED_ONLY'
                       ? 'border-emerald-600 bg-emerald-50/70 shadow-sm'
                       : 'border-emerald-200 hover:border-emerald-400 bg-emerald-50/20'
@@ -702,7 +931,7 @@ export const CartCheckoutDrawer: React.FC<CartCheckoutDrawerProps> = ({
                   <div className="flex-1">
                     <div className="flex items-center justify-between gap-2 flex-wrap">
                       <span className="text-xs sm:text-sm font-extrabold text-navy-900">
-                        Only Wrong / Defected Item Allowed
+                        Only Wrong / Defected Item Return
                       </span>
                       <span className="px-2 py-0.5 rounded-lg bg-gradient-to-r from-emerald-600 to-teal-600 text-white text-[10px] font-extrabold shadow-2xs">
                         Extra 3% Kam Lagega!
@@ -714,36 +943,10 @@ export const CartCheckoutDrawer: React.FC<CartCheckoutDrawerProps> = ({
                   </div>
                 </button>
               </div>
-
-              {/* Price Summary in Options */}
-              <div className="rounded-2xl border border-orange-200 bg-orange-50/50 p-3.5 space-y-1.5 text-xs">
-                <div className="flex justify-between text-slate-600">
-                  <span>Listing Price</span>
-                  <span className="tabular-nums">{formatINR(summary.listingTotal)}</span>
-                </div>
-                <div className="flex justify-between text-emerald-700 font-semibold">
-                  <span>App Discount ({summary.avgDiscountPercent}% OFF)</span>
-                  <span className="tabular-nums">-{formatINR(summary.appDiscountTotal)}</span>
-                </div>
-                {summary.extraWrongDefectedDiscount > 0 && (
-                  <div className="flex justify-between text-emerald-700 font-extrabold">
-                    <span>Wrong/Defected Policy Extra 3% OFF</span>
-                    <span className="tabular-nums">
-                      -{formatINR(summary.extraWrongDefectedDiscount)}
-                    </span>
-                  </div>
-                )}
-                <div className="pt-1.5 border-t border-orange-200 flex justify-between items-baseline">
-                  <span className="font-extrabold text-navy-900">Final Payable</span>
-                  <span className="text-lg font-black text-navy-900 tabular-nums">
-                    {formatINR(summary.finalPayable)}
-                  </span>
-                </div>
-              </div>
             </div>
           )}
 
-          {/* STEP: CART */}
+          {/* CART STEP */}
           {step === 'cart' && (
             <>
               {summary.lineItems.length === 0 ? (
@@ -755,7 +958,7 @@ export const CartCheckoutDrawer: React.FC<CartCheckoutDrawerProps> = ({
                     Your HomeShop cart is empty
                   </p>
                   <p className="text-sm text-slate-500 max-w-xs mx-auto">
-                    Add products from the storefront to unlock 15%–25% Extra Discount by This App.
+                    Add products from the storefront to unlock 25%–40% Extra Discount by This App.
                   </p>
                   <button
                     type="button"
@@ -780,7 +983,7 @@ export const CartCheckoutDrawer: React.FC<CartCheckoutDrawerProps> = ({
                           <div className="w-20 h-20 rounded-xl overflow-hidden border border-slate-200 bg-white shrink-0">
                             <ProductIllustration
                               imageUrl={line.product.image_url}
-                              title={line.product.title}
+                              title={stripExternalStoreNames(line.product.title)}
                               className="!p-1.5"
                             />
                           </div>
@@ -798,7 +1001,7 @@ export const CartCheckoutDrawer: React.FC<CartCheckoutDrawerProps> = ({
                                     : ''}
                                 </p>
                                 <h3 className="text-sm font-semibold text-navy-900 line-clamp-1">
-                                  {line.product.title}
+                                  {stripExternalStoreNames(line.product.title)}
                                 </h3>
                               </div>
                               <button
@@ -854,18 +1057,24 @@ export const CartCheckoutDrawer: React.FC<CartCheckoutDrawerProps> = ({
                                 <button
                                   type="button"
                                   onClick={() => {
+                                    const req = getProductVariantRequirements(
+                                      line.product.category,
+                                      line.product.title,
+                                      line.product.sizes || [],
+                                      line.product.colors || []
+                                    );
                                     setActiveProductId(line.product.id);
                                     setSelectedColor(
-                                      entry?.selectedColor ||
-                                        line.product.colors?.[0] ||
-                                        DEFAULT_COLOR_OPTIONS[0]
+                                      req.needsColor
+                                        ? entry?.selectedColor || req.colors[0] || ''
+                                        : ''
                                     );
                                     setSelectedSize(
-                                      entry?.selectedSize ||
-                                        line.product.sizes?.[0] ||
-                                        'Standard'
+                                      req.needsSize
+                                        ? entry?.selectedSize || req.sizes[0] || ''
+                                        : ''
                                     );
-                                    setStep('checkout');
+                                    setStep('options');
                                   }}
                                   className="px-2.5 h-8 rounded-lg bg-gradient-to-r from-orange-500 to-rose-500 hover:brightness-110 text-white text-[11px] font-extrabold cursor-pointer shadow-2xs"
                                 >
@@ -879,7 +1088,7 @@ export const CartCheckoutDrawer: React.FC<CartCheckoutDrawerProps> = ({
                     })}
                   </ul>
 
-                  {/* Quick Return Policy Toggle in Cart */}
+                  {/* Quick Return Policy Toggle */}
                   <div className="rounded-2xl border border-emerald-200 bg-emerald-50/40 p-3.5 space-y-2">
                     <p className="text-xs font-extrabold text-navy-900 flex items-center gap-1.5">
                       <Tag className="w-3.5 h-3.5 text-emerald-600" />
@@ -895,7 +1104,7 @@ export const CartCheckoutDrawer: React.FC<CartCheckoutDrawerProps> = ({
                             : 'bg-white text-slate-700 border-slate-200'
                         }`}
                       >
-                        All Issue Easy Return
+                        7 Days Easy Return
                       </button>
                       <button
                         type="button"
@@ -910,56 +1119,18 @@ export const CartCheckoutDrawer: React.FC<CartCheckoutDrawerProps> = ({
                       </button>
                     </div>
                   </div>
-
-                  {/* Transparent Price Breakdown */}
-                  <div className="rounded-2xl border border-slate-200 bg-white p-4 space-y-2.5">
-                    <h3 className="text-xs font-bold text-navy-900 uppercase tracking-wide">
-                      Price Breakdown
-                    </h3>
-                    <div className="flex justify-between text-sm text-slate-600">
-                      <span>Store Listing Price</span>
-                      <span className="font-medium tabular-nums">
-                        {formatINR(summary.listingTotal)}
-                      </span>
-                    </div>
-                    <div className="flex justify-between text-sm text-emerald-700">
-                      <span>
-                        Order Discount Applied ({summary.avgDiscountPercent}% Random OFF · 15%–20%)
-                      </span>
-                      <span className="font-semibold tabular-nums">
-                        -{formatINR(summary.appDiscountTotal)}
-                      </span>
-                    </div>
-                    {summary.extraWrongDefectedDiscount > 0 && (
-                      <div className="flex justify-between text-sm text-emerald-700 font-bold">
-                        <span>Wrong/Defected Return Extra 3% OFF</span>
-                        <span className="tabular-nums">
-                          -{formatINR(summary.extraWrongDefectedDiscount)}
-                        </span>
-                      </div>
-                    )}
-                    <div className="flex justify-between text-sm text-slate-600">
-                      <span>Delivery Charges</span>
-                      <span className="font-semibold text-emerald-700">FREE</span>
-                    </div>
-                    <div className="pt-2.5 border-t border-slate-100 flex justify-between items-baseline">
-                      <span className="text-sm font-bold text-navy-900">
-                        Final Payable Amount
-                      </span>
-                      <span className="text-xl font-extrabold text-navy-900 tabular-nums">
-                        {formatINR(summary.finalPayable)}
-                      </span>
-                    </div>
-                  </div>
                 </>
               )}
             </>
           )}
 
-          {/* STEP: CHECKOUT (Existing Customer Tick Select vs First-Time Landmark/Block/District Form) */}
-          {step === 'checkout' && (
-            <form id="checkout-form" onSubmit={handleProceedOrder} className="space-y-5">
-              {/* Existing Customer: Saved Address Tick / Select */}
+          {/* STEP 2 OF 3: DELIVERY ADDRESS PAGE ONLY */}
+          {step === 'address' && (
+            <form
+              id="address-step-form"
+              onSubmit={handleNextFromAddress}
+              className="space-y-4"
+            >
               {profile.addresses.length > 0 && (
                 <div className="space-y-2.5">
                   <div className="flex items-center justify-between gap-2">
@@ -991,7 +1162,7 @@ export const CartCheckoutDrawer: React.FC<CartCheckoutDrawerProps> = ({
                               setUseNewAddressForm(false);
                               setFormError('');
                             }}
-                            className={`w-full text-left p-3.5 rounded-2xl border-2 transition-all cursor-pointer flex items-start gap-3 ${
+                            className={`w-full text-left p-3.5 rounded-2xl border-2 cursor-pointer flex items-start gap-3 ${
                               ticked
                                 ? 'border-emerald-600 bg-emerald-50/70 shadow-xs'
                                 : 'border-slate-200 bg-white hover:border-orange-300'
@@ -1034,26 +1205,43 @@ export const CartCheckoutDrawer: React.FC<CartCheckoutDrawerProps> = ({
                 </div>
               )}
 
-              {/* First-Time Customer OR Add New Address Form */}
               {(profile.addresses.length === 0 || useNewAddressForm) && (
                 <div className="space-y-3 bg-orange-50/35 border border-orange-200/80 rounded-2xl p-3.5">
-                  <div className="flex items-center justify-between">
+                  <div className="flex items-center justify-between gap-2 flex-wrap">
                     <h3 className="text-xs font-extrabold text-navy-900 uppercase tracking-wide">
                       Full Delivery Address Details
                     </h3>
-                    <span className="text-[10px] font-bold text-orange-600">
-                      Quick city hints
-                    </span>
+                    <button
+                      type="button"
+                      disabled={syncingAddressLoc}
+                      onClick={() => void handleAutoSyncAddressLocation()}
+                      className="px-2.5 py-1 rounded-lg bg-gradient-to-r from-emerald-600 to-teal-600 hover:brightness-110 text-white text-[10.5px] font-extrabold flex items-center gap-1 shadow-2xs cursor-pointer disabled:opacity-60"
+                    >
+                      {syncingAddressLoc ? (
+                        <Loader2 className="w-3 h-3 animate-spin" />
+                      ) : (
+                        <Navigation className="w-3 h-3" />
+                      )}
+                      <span>
+                        {syncingAddressLoc ? 'Syncing...' : 'Auto-Sync Current Location'}
+                      </span>
+                    </button>
                   </div>
 
-                  {/* Quick City Auto-Fill Suggestions */}
+                  {locSyncFeedback && (
+                    <p className="text-[11px] font-bold text-emerald-700 bg-emerald-50 border border-emerald-200 rounded-lg px-2.5 py-1 flex items-center gap-1">
+                      <CheckCircle2 className="w-3.5 h-3.5 shrink-0" />
+                      <span>{locSyncFeedback}</span>
+                    </p>
+                  )}
+
                   <div className="flex items-center gap-1.5 overflow-x-auto no-scrollbar pb-1">
                     {CITY_HINTS.map((hint) => (
                       <button
                         key={hint.city}
                         type="button"
                         onClick={() => applyCityHint(hint)}
-                        className="px-2.5 py-1 rounded-lg bg-white border border-orange-200 hover:bg-orange-100 text-[11px] font-semibold text-navy-900 whitespace-nowrap shrink-0 transition-colors cursor-pointer"
+                        className="px-2.5 py-1 rounded-lg bg-white border border-orange-200 hover:bg-orange-100 text-[11px] font-semibold text-navy-900 whitespace-nowrap shrink-0 cursor-pointer"
                       >
                         {hint.city} ({hint.pincode})
                       </button>
@@ -1175,7 +1363,7 @@ export const CartCheckoutDrawer: React.FC<CartCheckoutDrawerProps> = ({
                         value={landmark}
                         onFocus={() => setFocusedField('landmark')}
                         onChange={(e) => setLandmark(e.target.value)}
-                        placeholder="e.g. Near Durga Mandir / Middle School"
+                        placeholder="e.g. Near Durga Mandir"
                         className="w-full h-10 px-3 rounded-xl border border-slate-200 bg-white text-sm focus:border-orange-500 focus:outline-none"
                       />
                       {focusedField === 'landmark' && (
@@ -1242,26 +1430,9 @@ export const CartCheckoutDrawer: React.FC<CartCheckoutDrawerProps> = ({
                         value={district}
                         onFocus={() => setFocusedField('district')}
                         onChange={(e) => setDistrict(e.target.value)}
-                        placeholder="District name"
+                        placeholder="District"
                         className="w-full h-10 px-3 rounded-xl border border-slate-200 bg-white text-sm focus:border-orange-500 focus:outline-none"
                       />
-                      {focusedField === 'district' && (
-                        <div className="flex flex-wrap gap-1 mt-1">
-                          {['Darbhanga', 'Patna', 'Madhubani'].map((s) => (
-                            <button
-                              key={s}
-                              type="button"
-                              onMouseDown={(e) => {
-                                e.preventDefault();
-                                setDistrict(s);
-                              }}
-                              className="px-2 py-0.5 rounded-md bg-orange-100 hover:bg-orange-500 hover:text-white text-[10px] font-bold text-navy-900 cursor-pointer"
-                            >
-                              {s}
-                            </button>
-                          ))}
-                        </div>
-                      )}
                     </div>
                     <div>
                       <label className="block text-xs font-bold text-slate-700 mb-1">
@@ -1272,26 +1443,9 @@ export const CartCheckoutDrawer: React.FC<CartCheckoutDrawerProps> = ({
                         value={city}
                         onFocus={() => setFocusedField('city')}
                         onChange={(e) => setCity(e.target.value)}
-                        placeholder="City / Town"
+                        placeholder="City"
                         className="w-full h-10 px-3 rounded-xl border border-slate-200 bg-white text-sm focus:border-orange-500 focus:outline-none"
                       />
-                      {focusedField === 'city' && (
-                        <div className="flex flex-wrap gap-1 mt-1">
-                          {['Benipur', 'Darbhanga', 'Patna'].map((s) => (
-                            <button
-                              key={s}
-                              type="button"
-                              onMouseDown={(e) => {
-                                e.preventDefault();
-                                setCity(s);
-                              }}
-                              className="px-2 py-0.5 rounded-md bg-orange-100 hover:bg-orange-500 hover:text-white text-[10px] font-bold text-navy-900 cursor-pointer"
-                            >
-                              {s}
-                            </button>
-                          ))}
-                        </div>
-                      )}
                     </div>
                   </div>
 
@@ -1308,23 +1462,6 @@ export const CartCheckoutDrawer: React.FC<CartCheckoutDrawerProps> = ({
                         placeholder="State"
                         className="w-full h-10 px-3 rounded-xl border border-slate-200 bg-white text-sm focus:border-orange-500 focus:outline-none"
                       />
-                      {focusedField === 'state' && (
-                        <div className="flex flex-wrap gap-1 mt-1">
-                          {['Bihar', 'Uttar Pradesh', 'Delhi'].map((s) => (
-                            <button
-                              key={s}
-                              type="button"
-                              onMouseDown={(e) => {
-                                e.preventDefault();
-                                setStateName(s);
-                              }}
-                              className="px-2 py-0.5 rounded-md bg-orange-100 hover:bg-orange-500 hover:text-white text-[10px] font-bold text-navy-900 cursor-pointer"
-                            >
-                              {s}
-                            </button>
-                          ))}
-                        </div>
-                      )}
                     </div>
                     <div>
                       <label className="block text-xs font-bold text-slate-700 mb-1">
@@ -1339,101 +1476,109 @@ export const CartCheckoutDrawer: React.FC<CartCheckoutDrawerProps> = ({
                         placeholder="6-digit PIN"
                         className="w-full h-10 px-3 rounded-xl border border-orange-300 bg-white text-sm font-bold tabular-nums focus:border-orange-500 focus:outline-none"
                       />
-                      {focusedField === 'pincode' && (
-                        <div className="flex flex-wrap gap-1 mt-1">
-                          {['847201', '846004', '800001'].map((s) => (
-                            <button
-                              key={s}
-                              type="button"
-                              onMouseDown={(e) => {
-                                e.preventDefault();
-                                setPincode(s);
-                              }}
-                              className="px-2 py-0.5 rounded-md bg-orange-100 hover:bg-orange-500 hover:text-white text-[10px] font-bold text-navy-900 tabular-nums cursor-pointer"
-                            >
-                              {s}
-                            </button>
-                          ))}
-                        </div>
-                      )}
                     </div>
                   </div>
                 </div>
               )}
 
+              {formError && (
+                <p className="text-xs font-semibold text-rose-600 bg-rose-50 border border-rose-200 rounded-xl px-3.5 py-2.5">
+                  {formError}
+                </p>
+              )}
+            </form>
+          )}
+
+          {/* STEP 3 OF 3: ORDER SUMMARY, PAYMENT METHOD & CONFIRM PLACE ORDER */}
+          {step === 'payment' && (
+            <div className="space-y-4">
               {/* Highlighted Random 15%-20% App Order Discount Summary */}
               <div className="rounded-2xl border-2 border-amber-300 bg-gradient-to-r from-amber-50 via-orange-50 to-rose-50 p-3.5 space-y-1.5 shadow-2xs">
                 <div className="flex items-center justify-between gap-2 flex-wrap">
                   <span className="inline-flex items-center gap-1.5 text-xs font-black text-navy-900">
                     <Sparkles className="w-4 h-4 text-orange-500 shrink-0" />
-                    <span>Instant Order Discount ({summary.avgDiscountPercent}% App OFF · 15%–20%)</span>
+                    <span>Order Discount ({summary.avgDiscountPercent}% Random OFF · 25%–40%)</span>
                   </span>
                   <span className="px-2 py-0.5 rounded-lg bg-emerald-600 text-white text-[10px] font-black tabular-nums">
                     Saved {formatINR(summary.appDiscountTotal + summary.extraWrongDefectedDiscount)}
                   </span>
                 </div>
                 <div className="flex justify-between items-baseline text-xs text-slate-700 font-bold">
-                  <span>Listing Price: {formatINR(summary.listingTotal)}</span>
-                  <span className="text-sm font-black text-navy-900 tabular-nums">
+                  <span>Listing Price: {formatINR(summary.listingTotal)} · {summary.totalItems} item(s)</span>
+                  <span className="text-base font-black text-navy-900 tabular-nums">
                     Payable: {formatINR(summary.finalPayable)}
                   </span>
                 </div>
               </div>
 
-              {/* Return Policy + Superfast Refund Highlight (-3% on Wrong/Defected) */}
-              <div className="rounded-2xl border border-emerald-200 bg-emerald-50/50 p-3.5 space-y-2.5">
-                <div className="flex items-center justify-between gap-2 flex-wrap">
-                  <p className="text-xs font-extrabold text-navy-900 flex items-center gap-1.5">
-                    <ShieldCheck className="w-4 h-4 text-emerald-600 shrink-0" />
-                    <span>Return Policy &amp; Refund Guarantee</span>
-                  </p>
-                  <span className="inline-flex items-center gap-1 px-2 py-0.5 rounded-lg bg-gradient-to-r from-amber-400 to-orange-500 text-navy-950 text-[10px] font-black shadow-2xs">
-                    <Zap className="w-3 h-3 fill-current" />
-                    <span>Superfast Refund</span>
+              {/* Confirmed Delivery Address Snippet */}
+              <div
+                className={`rounded-2xl border p-3 space-y-1 ${
+                  previewAddress.pincode && previewAddress.street
+                    ? 'border-indigo-200 bg-indigo-50/50'
+                    : 'border-amber-300 bg-amber-50/70'
+                }`}
+              >
+                <div className="flex items-center justify-between gap-2">
+                  <span className="text-xs font-extrabold text-navy-900 flex items-center gap-1.5">
+                    <MapPin className="w-4 h-4 text-orange-500" />
+                    <span>
+                      {previewAddress.pincode
+                        ? `Delivering To (PIN: ${previewAddress.pincode})`
+                        : 'Delivery Address Required'}
+                    </span>
                   </span>
-                </div>
-                <div className="grid grid-cols-2 gap-2">
                   <button
                     type="button"
-                    onClick={() => setReturnPolicy('ALL_ISSUE_EASY')}
-                    className={`p-2.5 rounded-xl border text-left text-[11px] font-bold cursor-pointer flex items-center gap-1.5 ${
-                      returnPolicy === 'ALL_ISSUE_EASY'
-                        ? 'bg-navy-900 text-white border-navy-900'
-                        : 'bg-white text-slate-700 border-slate-200'
-                    }`}
+                    onClick={() => {
+                      setFormError('');
+                      setStep('address');
+                    }}
+                    className="text-[11px] font-bold text-orange-600 hover:underline cursor-pointer"
                   >
-                    <ShieldCheck className="w-3.5 h-3.5 text-emerald-400 shrink-0" />
-                    <span>7 Days Easy Return</span>
-                  </button>
-                  <button
-                    type="button"
-                    onClick={() => setReturnPolicy('WRONG_DEFECTED_ONLY')}
-                    className={`p-2.5 rounded-xl border text-left text-[11px] font-bold cursor-pointer flex items-center gap-1.5 ${
-                      returnPolicy === 'WRONG_DEFECTED_ONLY'
-                        ? 'bg-emerald-600 text-white border-emerald-600'
-                        : 'bg-white text-emerald-800 border-emerald-300'
-                    }`}
-                  >
-                    <Zap className="w-3.5 h-3.5 shrink-0" />
-                    <span>Wrong/Defected (-3% OFF)</span>
+                    {previewAddress.pincode && previewAddress.street ? 'Change' : 'Fill Address →'}
                   </button>
                 </div>
-                <p className="text-[10.5px] font-bold text-emerald-800 flex items-center gap-1.5">
-                  <Zap className="w-3.5 h-3.5 text-amber-500 shrink-0" />
-                  <span>Superfast Refund directly to your UPI or Bank Account within hours of pickup.</span>
-                </p>
+                {previewAddress.pincode && previewAddress.street ? (
+                  <p className="text-xs text-slate-700 leading-relaxed">
+                    <strong>{previewAddress.fullName}</strong> ({previewAddress.mobile}) —{' '}
+                    {previewAddress.street}
+                    {previewAddress.landmark ? `, Near ${previewAddress.landmark}` : ''},{' '}
+                    {previewAddress.city}, {previewAddress.state} - {previewAddress.pincode}
+                  </p>
+                ) : (
+                  <p className="text-xs text-amber-800 font-semibold">
+                    Order confirm karne ke liye Step 2 (Address) me delivery address aur PIN bharein.
+                  </p>
+                )}
               </div>
 
-              {/* Payment Method: COD or Online (UPI + Bank Account Link) */}
+              {/* Active Return Policy & Superfast Refund Pill */}
+              <div className="rounded-2xl border border-emerald-200 bg-emerald-50/60 p-3 flex items-center justify-between gap-2 flex-wrap">
+                <span className="text-xs font-extrabold text-navy-900 flex items-center gap-1.5">
+                  <ShieldCheck className="w-4 h-4 text-emerald-600" />
+                  <span>
+                    {returnPolicy === 'WRONG_DEFECTED_ONLY'
+                      ? 'Wrong/Defected Only (-3% Extra Applied)'
+                      : '7 Days Easy Return'}
+                  </span>
+                </span>
+                <span className="inline-flex items-center gap-1 px-2 py-0.5 rounded-lg bg-gradient-to-r from-amber-400 to-orange-500 text-navy-950 text-[10px] font-black">
+                  <Zap className="w-3 h-3 fill-current" />
+                  <span>Superfast Refund</span>
+                </span>
+              </div>
+
+              {/* Payment Method Selector */}
               <div className="space-y-2.5">
                 <h3 className="text-xs font-bold text-navy-900 uppercase tracking-wide">
-                  Payment Method
+                  Select Payment Method
                 </h3>
 
                 <label
                   className={`flex items-start gap-3 p-3.5 rounded-xl border cursor-pointer transition-colors ${
                     paymentMethod === 'COD'
-                      ? 'border-orange-500 bg-orange-50/50'
+                      ? 'border-orange-500 bg-orange-50/60'
                       : 'border-slate-200 hover:border-slate-300'
                   }`}
                 >
@@ -1460,7 +1605,7 @@ export const CartCheckoutDrawer: React.FC<CartCheckoutDrawerProps> = ({
                 <div
                   className={`p-3.5 rounded-xl border transition-colors space-y-2.5 ${
                     paymentMethod === 'ONLINE_UPI_RAZORPAY'
-                      ? 'border-orange-500 bg-orange-50/50'
+                      ? 'border-orange-500 bg-orange-50/60'
                       : 'border-slate-200 hover:border-slate-300'
                   }`}
                 >
@@ -1486,65 +1631,120 @@ export const CartCheckoutDrawer: React.FC<CartCheckoutDrawerProps> = ({
                   </label>
 
                   {paymentMethod === 'ONLINE_UPI_RAZORPAY' && (
-                    <div className="grid grid-cols-2 gap-2 pt-1 pl-6">
-                      <button
-                        type="button"
-                        onClick={() => setOnlineMode('UPI')}
-                        className={`py-2 px-2.5 rounded-xl border text-[11px] font-black flex items-center justify-center gap-1.5 cursor-pointer ${
-                          onlineMode === 'UPI'
-                            ? 'bg-navy-900 text-white border-navy-900'
-                            : 'bg-white text-navy-900 border-slate-200'
-                        }`}
-                      >
-                        <Smartphone className="w-3.5 h-3.5" />
-                        <span>Pay via UPI ID</span>
-                      </button>
-                      <button
-                        type="button"
-                        onClick={() => setOnlineMode('BANK_LINK')}
-                        className={`py-2 px-2.5 rounded-xl border text-[11px] font-black flex items-center justify-center gap-1.5 cursor-pointer ${
-                          onlineMode === 'BANK_LINK'
-                            ? 'bg-navy-900 text-white border-navy-900'
-                            : 'bg-white text-navy-900 border-slate-200'
-                        }`}
-                      >
-                        <Building2 className="w-3.5 h-3.5" />
-                        <span>Bank Link</span>
-                      </button>
+                    <div className="pt-2 space-y-3 border-t border-orange-200/70">
+                      <div className="grid grid-cols-2 gap-2">
+                        <button
+                          type="button"
+                          onClick={() => {
+                            setOnlineMode('UPI');
+                            setFormError('');
+                          }}
+                          className={`py-2 px-2.5 rounded-xl border text-[11px] font-black flex items-center justify-center gap-1.5 cursor-pointer ${
+                            onlineMode === 'UPI'
+                              ? 'bg-navy-900 text-white border-navy-900'
+                              : 'bg-white text-navy-900 border-slate-200'
+                          }`}
+                        >
+                          <Smartphone className="w-3.5 h-3.5" />
+                          <span>Pay via UPI ID</span>
+                        </button>
+                        <button
+                          type="button"
+                          onClick={() => {
+                            setOnlineMode('BANK_LINK');
+                            setFormError('');
+                          }}
+                          className={`py-2 px-2.5 rounded-xl border text-[11px] font-black flex items-center justify-center gap-1.5 cursor-pointer ${
+                            onlineMode === 'BANK_LINK'
+                              ? 'bg-navy-900 text-white border-navy-900'
+                              : 'bg-white text-navy-900 border-slate-200'
+                          }`}
+                        >
+                          <Building2 className="w-3.5 h-3.5" />
+                          <span>Bank Link</span>
+                        </button>
+                      </div>
+
+                      {onlineMode === 'UPI' ? (
+                        <div className="space-y-2 bg-white rounded-xl p-2.5 border border-orange-200">
+                          <label className="block text-[11px] font-bold text-navy-900">
+                            Enter UPI ID (PhonePe / GPay / Paytm / BHIM)
+                          </label>
+                          <input
+                            type="text"
+                            value={sandboxUpi}
+                            onChange={(e) => setSandboxUpi(e.target.value)}
+                            placeholder="yourname@okicici"
+                            className="w-full h-10 px-3 rounded-xl border border-slate-200 text-sm focus:border-orange-500 focus:outline-none"
+                          />
+                          <div className="flex flex-wrap gap-1.5">
+                            {['@okicici', '@ybl', '@paytm', '@oksbi'].map((suffix) => (
+                              <button
+                                key={suffix}
+                                type="button"
+                                onClick={() => {
+                                  const handle = sandboxUpi.split('@')[0] || 'customer';
+                                  setSandboxUpi(`${handle}${suffix}`);
+                                }}
+                                className="px-2 py-0.5 rounded-md bg-orange-50 border border-orange-200 text-[10px] font-bold text-navy-900 cursor-pointer"
+                              >
+                                {suffix}
+                              </button>
+                            ))}
+                          </div>
+                          {profile.upi && (
+                            <p className="text-[11px] text-emerald-700 font-medium">
+                              Linked Profile UPI: {maskUpiId(profile.upi.upiId)}
+                            </p>
+                          )}
+                        </div>
+                      ) : (
+                        <div className="space-y-2 bg-white rounded-xl p-2.5 border border-orange-200">
+                          <label className="block text-[11px] font-bold text-navy-900">
+                            Link Bank Account for Instant Order Payment
+                          </label>
+                          <input
+                            type="text"
+                            value={bankHolderName}
+                            onChange={(e) => setBankHolderName(e.target.value)}
+                            placeholder="Account Holder Full Name"
+                            className="w-full h-9 px-3 rounded-xl border border-slate-200 text-xs focus:border-orange-500 focus:outline-none"
+                          />
+                          <input
+                            type="text"
+                            value={bankName}
+                            onChange={(e) => setBankName(e.target.value)}
+                            placeholder="Bank Name (e.g. State Bank of India)"
+                            className="w-full h-9 px-3 rounded-xl border border-slate-200 text-xs focus:border-orange-500 focus:outline-none"
+                          />
+                          <div className="grid grid-cols-2 gap-2">
+                            <input
+                              type="text"
+                              value={bankAccountNumber}
+                              onChange={(e) =>
+                                setBankAccountNumber(e.target.value.replace(/\D/g, ''))
+                              }
+                              placeholder="Account Number"
+                              className="w-full h-9 px-3 rounded-xl border border-slate-200 text-xs tabular-nums focus:border-orange-500 focus:outline-none"
+                            />
+                            <input
+                              type="text"
+                              value={bankIfsc}
+                              onChange={(e) => setBankIfsc(e.target.value.toUpperCase())}
+                              placeholder="IFSC (SBIN0001234)"
+                              className="w-full h-9 px-3 rounded-xl border border-slate-200 text-xs font-mono uppercase focus:border-orange-500 focus:outline-none"
+                            />
+                          </div>
+                          {profile.bankAccount && (
+                            <p className="text-[11px] text-emerald-700 font-medium">
+                              Saved Bank: {profile.bankAccount.bankName} (
+                              {maskAccountNumber(profile.bankAccount.accountNumber)})
+                            </p>
+                          )}
+                        </div>
+                      )}
                     </div>
                   )}
-                </div>
-              </div>
-
-              {/* Delivery Address + PIN Verification Preview right before Confirm Order */}
-              <div className="rounded-2xl border-2 border-indigo-200 bg-indigo-50/50 p-3.5 space-y-1.5">
-                <div className="flex items-center justify-between gap-2">
-                  <span className="text-xs font-extrabold text-navy-900 flex items-center gap-1.5">
-                    <MapPin className="w-4 h-4 text-orange-500" />
-                    <span>Verify Delivery Address &amp; PIN Code</span>
-                  </span>
-                  <button
-                    type="button"
-                    onClick={() => setUseNewAddressForm(true)}
-                    className="text-[11px] font-bold text-orange-600 hover:underline cursor-pointer"
-                  >
-                    + Add New Address
-                  </button>
-                </div>
-                <p className="text-xs text-slate-700 leading-relaxed">
-                  <strong>{previewAddress.fullName || 'Name'}</strong> ({previewAddress.mobile || 'Mobile'}) —{' '}
-                  {previewAddress.street || 'Village / Street'}
-                  {previewAddress.landmark ? `, Near ${previewAddress.landmark}` : ''}
-                  {previewAddress.block ? `, Block ${previewAddress.block}` : ''}
-                  {previewAddress.district ? `, Dist. ${previewAddress.district}` : ''}
-                  {previewAddress.city ? `, ${previewAddress.city}` : ''}
-                  {previewAddress.state ? `, ${previewAddress.state}` : ''}
-                </p>
-                <div className="inline-flex items-center gap-1.5 px-2.5 py-0.5 rounded-lg bg-amber-100 border border-amber-300 text-xs font-black text-navy-900 tabular-nums">
-                  <span>PIN Code:</span>
-                  <span className="text-orange-700">
-                    {previewAddress.pincode || 'Not entered'}
-                  </span>
                 </div>
               </div>
 
@@ -1553,226 +1753,17 @@ export const CartCheckoutDrawer: React.FC<CartCheckoutDrawerProps> = ({
                   {formError}
                 </p>
               )}
-            </form>
-          )}
-
-          {/* STEP: RAZORPAY / UPI OR BANK LINK — Shows Full Delivery Address & PIN Code */}
-          {step === 'razorpay' && (
-            <div className="space-y-4">
-              <div className="rounded-2xl bg-navy-900 text-white p-5 space-y-2">
-                <div className="flex items-center justify-between text-xs text-orange-200">
-                  <span className="font-semibold">
-                    Final Payment · {summary.avgDiscountPercent}% Random Order OFF Applied
-                  </span>
-                  <ShieldCheck className="w-4 h-4" />
-                </div>
-                <p className="text-2xl font-extrabold tabular-nums">
-                  {formatINR(summary.finalPayable)}
-                </p>
-                <p className="text-xs text-white/75">
-                  Saved {formatINR(summary.appDiscountTotal + summary.extraWrongDefectedDiscount)} · {summary.totalItems} item(s)
-                </p>
-              </div>
-
-              {/* Filled Delivery Address + PIN Verification Box on Final Payment Screen */}
-              <div className="rounded-2xl border-2 border-orange-300 bg-amber-50/60 p-4 space-y-2">
-                <div className="flex items-center justify-between gap-2 flex-wrap">
-                  <span className="text-xs font-extrabold text-navy-900 flex items-center gap-1.5">
-                    <MapPin className="w-4 h-4 text-orange-600" />
-                    <span>Check Address &amp; PIN Before Payment:</span>
-                  </span>
-                  <button
-                    type="button"
-                    onClick={() => {
-                      setUseNewAddressForm(true);
-                      setStep('checkout');
-                    }}
-                    className="px-2.5 py-1 rounded-lg bg-white border border-orange-300 text-[11px] font-bold text-orange-600 hover:bg-orange-50 cursor-pointer"
-                  >
-                    + Add New / Change Address
-                  </button>
-                </div>
-                <p className="text-xs text-slate-800 font-medium leading-relaxed">
-                  <strong>{previewAddress.fullName}</strong> · {previewAddress.mobile}
-                  <br />
-                  {previewAddress.street}
-                  {previewAddress.landmark ? `, Near ${previewAddress.landmark}` : ''}
-                  {previewAddress.block ? `, Block ${previewAddress.block}` : ''}
-                  {previewAddress.district ? `, Dist. ${previewAddress.district}` : ''}
-                  <br />
-                  {previewAddress.city}, {previewAddress.state}
-                </p>
-                <div className="inline-flex items-center gap-1.5 px-3 py-1 rounded-xl bg-navy-900 text-white text-xs font-black tracking-wide tabular-nums">
-                  <span>Delivery PIN Code:</span>
-                  <span className="text-amber-300">{previewAddress.pincode}</span>
-                </div>
-              </div>
-
-              <div className="p-4 rounded-2xl border border-slate-200 space-y-3">
-                {/* Switch between UPI ID & Bank Link */}
-                <div className="grid grid-cols-2 gap-2">
-                  <button
-                    type="button"
-                    onClick={() => {
-                      setOnlineMode('UPI');
-                      setFormError('');
-                    }}
-                    className={`h-10 rounded-xl border text-xs font-black flex items-center justify-center gap-1.5 cursor-pointer ${
-                      onlineMode === 'UPI'
-                        ? 'bg-navy-900 text-white border-navy-900'
-                        : 'bg-slate-50 text-navy-900 border-slate-200'
-                    }`}
-                  >
-                    <Smartphone className="w-4 h-4" />
-                    <span>Pay via UPI ID</span>
-                  </button>
-                  <button
-                    type="button"
-                    onClick={() => {
-                      setOnlineMode('BANK_LINK');
-                      setFormError('');
-                    }}
-                    className={`h-10 rounded-xl border text-xs font-black flex items-center justify-center gap-1.5 cursor-pointer ${
-                      onlineMode === 'BANK_LINK'
-                        ? 'bg-navy-900 text-white border-navy-900'
-                        : 'bg-slate-50 text-navy-900 border-slate-200'
-                    }`}
-                  >
-                    <Building2 className="w-4 h-4" />
-                    <span>Pay via Bank Link</span>
-                  </button>
-                </div>
-
-                {onlineMode === 'UPI' ? (
-                  <div className="space-y-2.5">
-                    <div className="flex items-center gap-2 text-sm font-bold text-navy-900">
-                      <Smartphone className="w-4 h-4 text-orange-500" />
-                      <span>Enter UPI ID (PhonePe / GPay / Paytm / BHIM)</span>
-                    </div>
-                    <input
-                      type="text"
-                      value={sandboxUpi}
-                      onChange={(e) => setSandboxUpi(e.target.value)}
-                      placeholder="yourname@okicici"
-                      className="w-full h-11 px-3 rounded-xl border border-slate-200 text-sm focus:border-orange-500 focus:outline-none"
-                    />
-                    <div className="flex flex-wrap gap-1.5">
-                      {['@okicici', '@ybl', '@paytm', '@oksbi'].map((suffix) => (
-                        <button
-                          key={suffix}
-                          type="button"
-                          onClick={() => {
-                            const handle = sandboxUpi.split('@')[0] || 'customer';
-                            setSandboxUpi(`${handle}${suffix}`);
-                          }}
-                          className="px-2 py-0.5 rounded-md bg-orange-50 border border-orange-200 text-[10px] font-bold text-navy-900 cursor-pointer"
-                        >
-                          {suffix}
-                        </button>
-                      ))}
-                    </div>
-                    {profile.upi && (
-                      <p className="text-xs text-emerald-700 font-medium">
-                        Linked Profile UPI: {maskUpiId(profile.upi.upiId)}
-                      </p>
-                    )}
-                  </div>
-                ) : (
-                  <div className="space-y-2.5">
-                    <div className="flex items-center gap-2 text-sm font-bold text-navy-900">
-                      <Building2 className="w-4 h-4 text-orange-500" />
-                      <span>Link Bank Account for Instant Order Payment</span>
-                    </div>
-                    <input
-                      type="text"
-                      value={bankHolderName}
-                      onChange={(e) => setBankHolderName(e.target.value)}
-                      placeholder="Account Holder Full Name"
-                      className="w-full h-10 px-3 rounded-xl border border-slate-200 text-sm focus:border-orange-500 focus:outline-none"
-                    />
-                    <input
-                      type="text"
-                      value={bankName}
-                      onChange={(e) => setBankName(e.target.value)}
-                      placeholder="Bank Name (e.g. State Bank of India)"
-                      className="w-full h-10 px-3 rounded-xl border border-slate-200 text-sm focus:border-orange-500 focus:outline-none"
-                    />
-                    <div className="flex flex-wrap gap-1">
-                      {['State Bank of India', 'HDFC Bank', 'ICICI Bank', 'Punjab National Bank'].map((b) => (
-                        <button
-                          key={b}
-                          type="button"
-                          onClick={() => setBankName(b)}
-                          className="px-2 py-0.5 rounded-md bg-indigo-50 border border-indigo-200 text-[10px] font-bold text-navy-900 cursor-pointer"
-                        >
-                          {b}
-                        </button>
-                      ))}
-                    </div>
-                    <div className="grid grid-cols-2 gap-2">
-                      <input
-                        type="text"
-                        value={bankAccountNumber}
-                        onChange={(e) => setBankAccountNumber(e.target.value.replace(/\D/g, ''))}
-                        placeholder="Account Number"
-                        className="w-full h-10 px-3 rounded-xl border border-slate-200 text-sm tabular-nums focus:border-orange-500 focus:outline-none"
-                      />
-                      <input
-                        type="text"
-                        value={bankIfsc}
-                        onChange={(e) => setBankIfsc(e.target.value.toUpperCase())}
-                        placeholder="IFSC (e.g. SBIN0001234)"
-                        className="w-full h-10 px-3 rounded-xl border border-slate-200 text-sm font-mono uppercase focus:border-orange-500 focus:outline-none"
-                      />
-                    </div>
-                    {profile.bankAccount && (
-                      <p className="text-xs text-emerald-700 font-medium">
-                        Saved Bank: {profile.bankAccount.bankName} ({maskAccountNumber(profile.bankAccount.accountNumber)})
-                      </p>
-                    )}
-                  </div>
-                )}
-
-                {formError && (
-                  <p className="text-xs font-semibold text-rose-600">{formError}</p>
-                )}
-
-                <div className="pb-4 sm:pb-1">
-                  <button
-                    type="button"
-                    disabled={processingPayment}
-                    onClick={handleSimulateRazorpay}
-                    className="w-full h-12 rounded-xl bg-gradient-to-r from-orange-500 to-rose-500 hover:brightness-110 text-white text-sm font-extrabold transition-all flex items-center justify-center gap-2 cursor-pointer disabled:opacity-60 shadow-md"
-                  >
-                    {processingPayment
-                      ? 'Confirming Order...'
-                      : `Confirm Order & Pay ${formatINR(summary.finalPayable)}`}
-                  </button>
-                </div>
-              </div>
             </div>
           )}
         </div>
 
-        {/* Raised Sticky Footer CTAs (Safely clear of bottom mobile back/exit area) */}
-        {step === 'options' && activeBuyNowProduct && (
-          <div className="px-4 sm:px-5 pt-3 pb-8 sm:pb-6 border-t border-orange-100 bg-white space-y-2 shadow-[0_-4px_16px_rgba(15,27,76,0.06)]">
-            <button
-              type="button"
-              onClick={handleConfirmOptions}
-              className="w-full h-12 rounded-2xl bg-gradient-to-r from-orange-500 via-rose-500 to-navy-900 hover:brightness-110 text-white font-extrabold text-sm shadow-lg transition-all cursor-pointer"
-            >
-              Continue to Delivery Address · {formatINR(summary.finalPayable)}
-            </button>
-          </div>
-        )}
-
+        {/* Sticky Raised Footer CTAs with Back + Next + Confirm Buttons (Elevated well above mobile bottom bar) */}
         {step === 'cart' && summary.lineItems.length > 0 && (
-          <div className="px-5 pt-3 pb-8 sm:pb-6 border-t border-slate-200 bg-white space-y-2.5 shadow-[0_-4px_16px_rgba(15,27,76,0.06)]">
+          <div className="px-4 sm:px-5 pt-2.5 pb-10 sm:pb-5 border-t border-slate-200 bg-white space-y-2 shadow-[0_-4px_16px_rgba(15,27,76,0.06)] shrink-0">
             <div className="flex items-center justify-between text-xs text-emerald-700 font-semibold">
               <span className="flex items-center gap-1">
                 <Sparkles className="w-3.5 h-3.5" />
-                Total Saved ({summary.avgDiscountPercent}% Order OFF ·{' '}
+                Saved ({summary.avgDiscountPercent}% Order OFF ·{' '}
                 {formatINR(
                   summary.appDiscountTotal + summary.extraWrongDefectedDiscount
                 )}
@@ -1785,26 +1776,22 @@ export const CartCheckoutDrawer: React.FC<CartCheckoutDrawerProps> = ({
             <button
               type="button"
               onClick={() => {
+                if (!isUserLoggedIn && onRequireLogin) {
+                  onRequireLogin();
+                  return;
+                }
                 setActiveProductId(null);
-                setStep('checkout');
+                window.dispatchEvent(new CustomEvent('homeshop:push-back-guard'));
+                setStep('address');
               }}
-              className="w-full h-12 rounded-xl bg-orange-500 hover:bg-orange-600 text-white font-bold text-sm shadow-sm transition-colors cursor-pointer"
+              className="w-full h-11 sm:h-12 rounded-xl bg-gradient-to-r from-orange-500 to-rose-500 hover:brightness-110 text-white font-extrabold text-sm shadow-sm flex items-center justify-center gap-2 cursor-pointer"
             >
-              Proceed to Checkout
-            </button>
-          </div>
-        )}
-
-        {step === 'checkout' && (
-          <div className="px-5 pt-3 pb-8 sm:pb-6 border-t border-orange-100 bg-white shadow-[0_-4px_16px_rgba(15,27,76,0.06)]">
-            <button
-              type="submit"
-              form="checkout-form"
-              className="w-full h-12 rounded-2xl bg-gradient-to-r from-emerald-600 via-teal-600 to-navy-900 hover:brightness-110 text-white font-extrabold text-sm shadow-lg transition-all cursor-pointer"
-            >
-              {paymentMethod === 'COD'
-                ? `Confirm Order (COD) · ${formatINR(summary.finalPayable)}`
-                : `Continue to Confirm Order · ${formatINR(summary.finalPayable)}`}
+              <span>
+                {isUserLoggedIn
+                  ? 'Next: Select Delivery Address'
+                  : 'Login & Continue to Order'}
+              </span>
+              <ArrowRight className="w-4 h-4" />
             </button>
           </div>
         )}

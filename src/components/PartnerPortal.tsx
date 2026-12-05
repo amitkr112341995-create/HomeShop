@@ -3,6 +3,7 @@ import {
   BadgeCheck,
   Check,
   CheckCircle2,
+  ClipboardPaste,
   Copy,
   Factory,
   ImagePlus,
@@ -10,6 +11,7 @@ import {
   PackagePlus,
   ShoppingBag,
   Trash2,
+  Upload,
   Users,
 } from 'lucide-react';
 import {
@@ -75,6 +77,7 @@ export const PartnerPortal: React.FC<PartnerPortalProps> = ({
   const [regError, setRegError] = useState('');
 
   // Partner Listing State
+  const [uploadMode, setUploadMode] = useState<'auto-link' | 'manual'>('auto-link');
   const [title, setTitle] = useState('');
   const [category, setCategory] =
     useState<Exclude<ProductCategory, 'All'>>('Electronics');
@@ -279,7 +282,7 @@ export const PartnerPortal: React.FC<PartnerPortalProps> = ({
       .filter(Boolean);
     const cleanFinalProse = stripExternalStoreNames(
       description.trim() ||
-        `${cleanTitle} — Listed by ${activePartner.businessName} with 15%–25% Extra Discount by This App.`
+        `${cleanTitle} — Listed by ${activePartner.businessName} with 25%–40% Extra Discount by This App.`
     );
 
     const newProduct: Product = {
@@ -654,7 +657,50 @@ export const PartnerPortal: React.FC<PartnerPortalProps> = ({
             </p>
           </div>
 
-          {activePartner.role === 'reseller' && (
+          {/* Separate Auto Upload by Link Paste & Manual Upload Product Mode Buttons */}
+          <div className="grid grid-cols-1 sm:grid-cols-2 gap-2.5">
+            <button
+              type="button"
+              onClick={() => setUploadMode('auto-link')}
+              className={`p-3 rounded-2xl border-2 text-left flex items-center gap-2.5 transition-all cursor-pointer ${
+                uploadMode === 'auto-link'
+                  ? 'border-orange-500 bg-orange-50 shadow-sm'
+                  : 'border-slate-200 bg-white hover:border-orange-300'
+              }`}
+            >
+              <ClipboardPaste className="w-4.5 h-4.5 text-orange-600 shrink-0" />
+              <div className="min-w-0">
+                <p className="text-xs sm:text-sm font-black text-navy-900">
+                  Auto Upload by Link Paste
+                </p>
+                <p className="text-[10.5px] font-semibold text-slate-500 truncate">
+                  Paste shopping URL / share text
+                </p>
+              </div>
+            </button>
+
+            <button
+              type="button"
+              onClick={() => setUploadMode('manual')}
+              className={`p-3 rounded-2xl border-2 text-left flex items-center gap-2.5 transition-all cursor-pointer ${
+                uploadMode === 'manual'
+                  ? 'border-navy-900 bg-indigo-50 shadow-sm'
+                  : 'border-slate-200 bg-white hover:border-indigo-300'
+              }`}
+            >
+              <Upload className="w-4.5 h-4.5 text-navy-900 shrink-0" />
+              <div className="min-w-0">
+                <p className="text-xs sm:text-sm font-black text-navy-900">
+                  Manual Upload Product
+                </p>
+                <p className="text-[10.5px] font-semibold text-slate-500 truncate">
+                  Upload photo + manual fill
+                </p>
+              </div>
+            </button>
+          </div>
+
+          {uploadMode === 'auto-link' && (
             <SmartPasteBox onAutoFill={handleSmartAutoFillResult} />
           )}
 
@@ -872,9 +918,11 @@ export const PartnerPortal: React.FC<PartnerPortalProps> = ({
 
           <button
             type="submit"
-            className="w-full h-12 rounded-xl bg-orange-500 hover:bg-orange-600 text-white font-bold text-sm transition-colors cursor-pointer"
+            className="w-full h-12 rounded-xl bg-gradient-to-r from-orange-500 to-rose-500 hover:brightness-110 text-white font-extrabold text-sm transition-all cursor-pointer"
           >
-            Publish to HomeShop Storefront
+            {uploadMode === 'manual'
+              ? 'Manual Upload & Publish to Storefront'
+              : 'Publish to HomeShop Storefront'}
           </button>
         </form>
 

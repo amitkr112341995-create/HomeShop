@@ -1,5 +1,4 @@
 import React, { useEffect, useMemo, useState } from 'react';
-import { AnimatePresence, motion } from 'motion/react';
 import {
   ChevronLeft,
   ChevronRight,
@@ -33,7 +32,7 @@ function getTimeSlotConfig(hour: number): TimeSlotConfig {
     return {
       period: 'Morning',
       headline:
-        'Good Morning Steal Deals! Fresh Fashion, Mobile & Grocery — Extra 15%–25% Savings!',
+        'Good Morning Steal Deals! Fresh Fashion, Mobile & Grocery — Extra 25%–40% Savings!',
       subheadline:
         'Shop daily essentials, mobiles, kurtis & groceries at wholesale prices.',
       ctaLabel: 'Morning Deals',
@@ -47,7 +46,7 @@ function getTimeSlotConfig(hour: number): TimeSlotConfig {
       headline:
         'Afternoon Flash Sale! Fashion, Electronics & Fresh Groceries at Wholesale Rates.',
       subheadline:
-        'Direct factory pricing with 15%–25% Extra Discount by This App + Thanks Cards.',
+        'Direct factory pricing with 25%–40% Extra Discount by This App + Thanks Cards.',
       ctaLabel: 'Home & Kitchen',
       targetCategory: 'Home & Kitchen',
       badgeText: '12 PM – 5 PM Active',
@@ -106,7 +105,7 @@ export const TimeBanner: React.FC<TimeBannerProps> = ({ onSelectCategory }) => {
       },
       {
         id: 'fashion-models',
-        tag: 'Realistic Fashion Showcase · 15%–25% OFF',
+        tag: 'Realistic Fashion Showcase · 25%–40% OFF',
         title: 'Trending Kurti, Men Overshirts, Kids Wear & Ethnic Sets!',
         subtitle:
           'Ultra-verified fashion looks with 7 Days Easy Return & COD.',
@@ -150,7 +149,7 @@ export const TimeBanner: React.FC<TimeBannerProps> = ({ onSelectCategory }) => {
         title:
           'Kids, Men, Women, Winter & Artificial Jewellery — Factory Rates!',
         subtitle:
-          '15%–25% Extra Discount by This App + 10 Thanks Cards on every ₹100.',
+          '25%–40% Extra Discount by This App + 10 Thanks Cards on every ₹100.',
         cta: 'Explore All',
         category: 'All' as ProductCategory,
         icon: Sparkles,
@@ -165,7 +164,7 @@ export const TimeBanner: React.FC<TimeBannerProps> = ({ onSelectCategory }) => {
   useEffect(() => {
     const slideTimer = window.setInterval(() => {
       setActiveSlide((prev) => (prev + 1) % slides.length);
-    }, 4200);
+    }, 4500);
     return () => window.clearInterval(slideTimer);
   }, [slides.length]);
 
@@ -174,73 +173,52 @@ export const TimeBanner: React.FC<TimeBannerProps> = ({ onSelectCategory }) => {
 
   return (
     <section
-      aria-label="Time-based animated advertisement banner"
-      className="relative overflow-hidden rounded-2xl border border-orange-300/70 shadow-lg shadow-orange-500/15 w-full"
+      aria-label="Time-based advertisement banner"
+      className="relative overflow-hidden rounded-2xl border border-orange-300/70 shadow-md w-full"
     >
       <div className="relative min-h-[140px] sm:min-h-[184px] text-white overflow-hidden">
-        {/* Stacked eager-loaded background photography — never unmounts or goes blank */}
+        {/* Lightweight GPU opacity crossfade (no continuous JS image scaling) */}
         {slides.map((slide, idx) => {
           const isCurrent = idx === activeSlide;
           return (
-            <motion.img
+            <img
               key={`bg-${slide.id}`}
               src={slide.image}
               alt={slide.imageCaption}
-              loading="eager"
+              loading={idx === 0 ? 'eager' : 'lazy'}
               decoding="async"
-              referrerPolicy="no-referrer"
-              initial={false}
-              animate={{
-                opacity: isCurrent ? 1 : 0,
-                scale: isCurrent ? [1.03, 1.08, 1.03] : 1.02,
-              }}
-              transition={{
-                opacity: { duration: 0.55, ease: 'easeInOut' },
-                scale: { duration: 7, repeat: Infinity, ease: 'easeInOut' },
-              }}
-              className="absolute inset-0 w-full h-full object-cover object-center pointer-events-none select-none brightness-105"
-              style={{ zIndex: isCurrent ? 1 : 0 }}
+              className={`absolute inset-0 w-full h-full object-cover object-center pointer-events-none select-none brightness-105 transition-opacity duration-500 ${
+                isCurrent ? 'opacity-100 z-[1]' : 'opacity-0 z-0'
+              }`}
             />
           );
         })}
 
-        {/* Directional contrast scrim: dark enough on left for 4.5:1 text, transparent on right so ultra-HD photo shines */}
         <div
-          className={`absolute inset-0 z-[2] bg-gradient-to-r ${current.scrimClass} transition-colors duration-500 pointer-events-none`}
+          className={`absolute inset-0 z-[2] bg-gradient-to-r ${current.scrimClass} transition-colors duration-300 pointer-events-none`}
         />
 
         <div className="relative z-10 px-3.5 py-3 sm:px-6 sm:py-5">
           <div className="flex items-center justify-between gap-3 sm:gap-5 min-w-0">
             <div className="min-w-0 flex-1 space-y-1">
-              <AnimatePresence mode="wait">
-                <motion.div
-                  key={current.id}
-                  initial={{ opacity: 0, y: 6 }}
-                  animate={{ opacity: 1, y: 0 }}
-                  exit={{ opacity: 0, y: -6 }}
-                  transition={{ duration: 0.25 }}
-                  className="space-y-1"
-                >
-                  <div className="inline-flex items-center gap-1.5 px-2.5 py-0.5 rounded-full bg-black/35 backdrop-blur-xs border border-amber-300/40 text-[10px] sm:text-xs font-extrabold text-amber-200 max-w-full">
-                    <IconComp className="w-3 h-3 shrink-0 animate-pulse" />
-                    <span className="truncate">{current.tag}</span>
-                  </div>
+              <div className="inline-flex items-center gap-1.5 px-2.5 py-0.5 rounded-full bg-black/35 border border-amber-300/40 text-[10px] sm:text-xs font-extrabold text-amber-200 max-w-full">
+                <IconComp className="w-3 h-3 shrink-0" />
+                <span className="truncate">{current.tag}</span>
+              </div>
 
-                  <h1 className="text-xs sm:text-lg lg:text-xl font-black tracking-tight leading-snug line-clamp-2 drop-shadow-sm">
-                    {current.title}
-                  </h1>
+              <h1 className="text-xs sm:text-lg lg:text-xl font-black tracking-tight leading-snug line-clamp-2 drop-shadow-sm">
+                {current.title}
+              </h1>
 
-                  <p className="hidden sm:block text-xs text-white/95 font-medium leading-relaxed max-w-xl drop-shadow-xs">
-                    {current.subtitle}
-                  </p>
-                </motion.div>
-              </AnimatePresence>
+              <p className="hidden sm:block text-xs text-white/95 font-medium leading-relaxed max-w-xl drop-shadow-xs">
+                {current.subtitle}
+              </p>
 
               <div className="pt-1 flex items-center gap-2 flex-wrap">
                 <button
                   type="button"
                   onClick={() => onSelectCategory(current.category)}
-                  className="px-3 py-1.5 sm:px-4 sm:py-2 rounded-xl bg-gradient-to-r from-amber-300 via-orange-400 to-rose-500 hover:brightness-110 text-navy-950 font-black text-[10px] sm:text-xs shadow-md transition-transform active:scale-[0.98] whitespace-nowrap cursor-pointer"
+                  className="px-3 py-1.5 sm:px-4 sm:py-2 rounded-xl bg-gradient-to-r from-amber-300 via-orange-400 to-rose-500 hover:brightness-110 text-navy-950 font-black text-[10px] sm:text-xs shadow-md transition-transform active:scale-95 whitespace-nowrap cursor-pointer"
                 >
                   {current.cta} →
                 </button>
@@ -250,44 +228,33 @@ export const TimeBanner: React.FC<TimeBannerProps> = ({ onSelectCategory }) => {
               </div>
             </div>
 
-            {/* Always-Visible Animated Ultra-HD Showcase Frame (all slides pre-mounted for zero blank flicker) */}
-            <motion.div
-              animate={{ y: [0, -4, 0] }}
-              transition={{ duration: 3.4, repeat: Infinity, ease: 'easeInOut' }}
+            <button
+              type="button"
               onClick={() => onSelectCategory(current.category)}
-              className="relative w-28 h-24 sm:w-44 sm:h-32 lg:w-52 lg:h-36 rounded-2xl overflow-hidden border-2 border-amber-300 shadow-2xl shrink-0 cursor-pointer bg-white"
+              className="relative w-28 h-24 sm:w-44 sm:h-32 lg:w-52 lg:h-36 rounded-2xl overflow-hidden border-2 border-amber-300 shadow-xl shrink-0 cursor-pointer bg-white transition-transform active:scale-95"
+              aria-label={`Open ${current.imageCaption}`}
             >
               {slides.map((slide, idx) => {
                 const isCurrent = idx === activeSlide;
                 return (
-                  <motion.img
+                  <img
                     key={`card-${slide.id}`}
                     src={slide.image}
                     alt={slide.imageCaption}
-                    loading="eager"
+                    loading={idx === 0 ? 'eager' : 'lazy'}
                     decoding="async"
-                    referrerPolicy="no-referrer"
-                    initial={false}
-                    animate={{
-                      opacity: isCurrent ? 1 : 0,
-                      scale: isCurrent ? [1, 1.06, 1] : 1,
-                    }}
-                    transition={{
-                      opacity: { duration: 0.45, ease: 'easeInOut' },
-                      scale: { duration: 4.5, repeat: Infinity, ease: 'easeInOut' },
-                    }}
-                    className="absolute inset-0 w-full h-full object-cover object-center brightness-105 contrast-[1.03]"
-                    style={{ zIndex: isCurrent ? 2 : 1 }}
+                    className={`absolute inset-0 w-full h-full object-cover object-center brightness-105 contrast-[1.03] transition-opacity duration-500 ${
+                      isCurrent ? 'opacity-100 z-[2]' : 'opacity-0 z-[1]'
+                    }`}
                   />
                 );
               })}
-              <span className="absolute bottom-1 left-1 right-1 z-10 px-1.5 py-0.5 rounded-md bg-navy-950/85 text-[8px] sm:text-[10px] font-extrabold text-amber-200 text-center truncate backdrop-blur-xs">
+              <span className="absolute bottom-1 left-1 right-1 z-10 px-1.5 py-0.5 rounded-md bg-navy-950/85 text-[8px] sm:text-[10px] font-extrabold text-amber-200 text-center truncate">
                 {current.imageCaption}
               </span>
-            </motion.div>
+            </button>
           </div>
 
-          {/* Slide Dots & Explicit Left/Right Arrow Controls */}
           <div className="mt-2.5 flex items-center justify-between gap-2">
             <div
               className="flex items-center gap-1.5"

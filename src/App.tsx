@@ -6,6 +6,7 @@ import {
   BuyNowRequest,
   CartCheckoutDrawer,
 } from './components/CartCheckoutDrawer';
+import { EarnKaroModal } from './components/EarnKaroModal';
 import { FireworksCongratulationModal } from './components/FireworksCongratulationModal';
 import { Header } from './components/Header';
 import { HindiPromoPopup } from './components/HindiPromoPopup';
@@ -30,6 +31,20 @@ import {
 } from './types';
 import { calculateThanksCardWallet } from './utils/pricing';
 import { storage } from './utils/storage';
+
+const ADMIN_ALLOWED_MOBILE = '9241287617';
+
+const isAdminPhoneMatch = (mobile?: string): boolean =>
+  (mobile || '').replace(/\D/g, '').slice(-10) === ADMIN_ALLOWED_MOBILE;
+
+interface StoreSyncResponse {
+  ok?: boolean;
+  unchanged?: boolean;
+  catalogVersion?: number;
+  products?: Product[];
+  orders?: Order[];
+  settings?: AdminSettings | null;
+}
 
 export default function App() {
   const [isUserLoggedIn, setIsUserLoggedIn] = useState<boolean>(() =>
@@ -69,6 +84,13 @@ export default function App() {
   const [isThanksCardOpen, setIsThanksCardOpen] = useState(false);
   const [isExitConfirmOpen, setIsExitConfirmOpen] = useState(false);
   const [isProductModalOpen, setIsProductModalOpen] = useState(false);
+  const [isThreeDotOpen, setIsThreeDotOpen] = useState(false);
+  const [isSyncingCatalog, setIsSyncingCatalog] = useState(false);
+  const [isLoginModalOpen, setIsLoginModalOpen] = useState(false);
+  const [loginPromptMessage, setLoginPromptMessage] = useState('');
+  const [loginSessionNonce, setLoginSessionNonce] = useState(0);
+  const [isEarnKaroOpen, setIsEarnKaroOpen] = useState(false);
+  const [sewaPopupKey, setSewaPopupKey] = useState(0);
 
   const [wasLoggedOut, setWasLoggedOut] = useState<boolean>(() => {
     try {
@@ -77,28 +99,86 @@ export default function App() {
       return false;
     }
   });
-  const [showWelcomePopup, setShowWelcomePopup] = useState<boolean>(() => {
-    try {
-      const hadProfile = Boolean(storage.loadProfile().fullName);
-      const isAuthed = storage.loadUserAuth();
-      const exitedBefore =
-        localStorage.getItem('homeshop_exited_session_v1') === 'true';
-      return isAuthed && (hadProfile || exitedBefore);
-    } catch {
-      return false;
-    }
-  });
 
+  const isAdminMobile = useMemo(
+    () => isUserLoggedIn && isAdminPhoneMatch(profile.mobile),
+    [isUserLoggedIn, profile.mobile]
+  );
+
+  type PendingPostLoginAction =
+    | {
+        type: 'buyNow';
+        productId: string;
+        quantity: number;
+        selectedSize?: string;
+        selectedColor?: string;
+      }
+    | { type: 'openCartCheckout' }
+    | { type: 'view'; view: AppView }
+    | { type: 'refer' }
+    | { type: 'thanks' };
+
+  const pendingPostLoginRef = useRef<PendingPostLoginAction | null>(null);
+  const catalogVersionRef = useRef<number>(0);
+  const syncInFlightRef = useRef<boolean>(false);
+  const productsRef = useRef<Product[]>(products);
+  productsRef.current = products;
+
+  const sewaLoginShownRef = useRef<boolean>(false);
+  const sewaOrderShownRef = useRef<boolean>(false);
   const viewHistoryRef = useRef<AppView[]>(['store']);
+
+  // Restrict Admin access strictly to ADMIN_ALLOWED_MOBILE (9241287617)
+  useEffect(() => {
+    if (!isAdminMobile) {
+      if (isAdminAuthed) setIsAdminAuthed(false);
+      if (rememberAdmin) setRememberAdmin(false);
+      if (isAdminLoginOpen) setIsAdminLoginOpen(false);
+      if (isEarnKaroOpen) setIsEarnKaroOpen(false);
+      if (activeView === 'admin') {
+        viewHistoryRef.current = ['store'];
+        setActiveView('store');
+      }
+    }
+  }, [isAdminMobile, isAdminAuthed, rememberAdmin, isAdminLoginOpen, isEarnKaroOpen, activeView]);
+
+  const requireLoginFor = useCallback(
+    (action: PendingPostLoginAction | null, message: string) => {
+      pendingPostLoginRef.current = action;
+      setLoginPromptMessage(message);
+      setIsThreeDotOpen(false);
+      setIsCartOpen(false);
+      try {
+        window.history.pushState({ hsLogin: Date.now() }, '', window.location.href);
+      } catch {
+        // ignore
+      }
+      setIsLoginModalOpen(true);
+    },
+    []
+  );
 
   const navigateWithHistory = useCallback(
     (nextView: AppView) => {
-      setShowWelcomePopup(false);
+      if (nextView === 'admin' && !isAdminMobile) {
+        return;
+      }
+      if (
+        !isUserLoggedIn &&
+        (nextView === 'orders' || nextView === 'profile' || nextView === 'partners')
+      ) {
+        requireLoginFor(
+          { type: 'view', view: nextView },
+          'Aapke orders, profile aur rewards dekhne ke liye OTP Login karein!'
+        );
+        return;
+      }
+      setIsThreeDotOpen(false);
       setActiveView((prev) => {
         if (prev !== nextView) {
-          viewHistoryRef.current = [...viewHistoryRef.current.slice(-10), nextView];
+          viewHistoryRef.current = [...viewHistoryRef.current.slice(-12), nextView];
           try {
-            window.history.pushState({ hsNav: nextView }, '', window.location.href);
+            window.history.pushState({ hsView: nextView, ts: Date.now() }, '', window.location.href);
           } catch {
             // ignore
           }
@@ -106,12 +186,145 @@ export default function App() {
         return nextView;
       });
     },
-    []
+    [isAdminMobile, isUserLoggedIn, requireLoginFor]
   );
 
-  // Sync product modal close signal & 1-step hardware/browser Back button handling + Exit Confirmation
+  // Live Multi-Device Catalog & Orders Sync against Express Backend DB
+  const syncWithServer = useCallback(async (forceFull = false) => {
+    if (syncInFlightRef.current && !forceFull) return;
+    syncInFlightRef.current = true;
+    try {
+      if (forceFull) setIsSyncingCatalog(true);
+      const sinceParam =
+        !forceFull && catalogVersionRef.current > 0
+          ? `?since=${catalogVersionRef.current}`
+          : '';
+      const resp = await fetch(`/api/store-sync${sinceParam}`, {
+        cache: 'no-store',
+        headers: { 'Cache-Control': 'no-cache' },
+      });
+      if (!resp.ok) return;
+      const data = (await resp.json()) as StoreSyncResponse;
+      if (data.unchanged) return;
+
+      const serverVersion = Number(data.catalogVersion || 0);
+      const serverProducts = Array.isArray(data.products) ? data.products : [];
+      const hadLocalBeforeFirstSync =
+        catalogVersionRef.current === 0 && productsRef.current.length > 0;
+
+      if (serverProducts.length === 0 && hadLocalBeforeFirstSync) {
+        // Seed backend once with existing local products on initial clean server start
+        try {
+          const seedResp = await fetch('/api/products', {
+            method: 'POST',
+            headers: { 'Content-Type': 'application/json' },
+            body: JSON.stringify({ products: productsRef.current }),
+          });
+          if (seedResp.ok) {
+            const seedData = (await seedResp.json()) as StoreSyncResponse;
+            if (seedData.catalogVersion) {
+              catalogVersionRef.current = seedData.catalogVersion;
+            }
+          }
+        } catch {
+          // ignore transient seed error
+        }
+      } else if (serverVersion === 0 || serverVersion >= catalogVersionRef.current) {
+        if (serverVersion > 0) {
+          catalogVersionRef.current = serverVersion;
+        }
+        setProducts(serverProducts);
+      }
+
+      if (Array.isArray(data.orders) && data.orders.length > 0) {
+        const serverOrders = data.orders;
+        setOrders((prev) => {
+          const map = new Map<string, Order>();
+          for (const localOrder of prev) {
+            map.set(localOrder.id, localOrder);
+          }
+          for (const remoteOrder of serverOrders) {
+            map.set(remoteOrder.id, remoteOrder);
+          }
+          return Array.from(map.values()).sort((a, b) =>
+            String(b.created_at || '').localeCompare(String(a.created_at || ''))
+          );
+        });
+      }
+
+      if (data.settings) {
+        const syncedSettings = data.settings;
+        setAdminSettings((prev) => ({
+          ...prev,
+          ...syncedSettings,
+        }));
+      }
+    } catch {
+      // Offline or unreachable — keep localStorage state cleanly
+    } finally {
+      syncInFlightRef.current = false;
+      if (forceFull) {
+        window.setTimeout(() => setIsSyncingCatalog(false), 300);
+      }
+    }
+  }, []);
+
+  // Auto-sync on mount, every 3.5s while logged in, on tab focus, and on network reconnect
   useEffect(() => {
-    if (!isUserLoggedIn) return;
+    void syncWithServer(true);
+  }, [syncWithServer]);
+
+  useEffect(() => {
+    const interval = window.setInterval(() => {
+      void syncWithServer(false);
+    }, 3500);
+
+    const handleWakeSync = () => {
+      if (document.visibilityState !== 'hidden') {
+        void syncWithServer(false);
+      }
+    };
+
+    window.addEventListener('focus', handleWakeSync);
+    window.addEventListener('online', handleWakeSync);
+    document.addEventListener('visibilitychange', handleWakeSync);
+    return () => {
+      window.clearInterval(interval);
+      window.removeEventListener('focus', handleWakeSync);
+      window.removeEventListener('online', handleWakeSync);
+      document.removeEventListener('visibilitychange', handleWakeSync);
+    };
+  }, [syncWithServer]);
+
+  // Ref snapshot for rock-solid 1-step mobile/hardware Back navigation
+  const navSnapshotRef = useRef({
+    activeView,
+    isCartOpen,
+    celebratedOrder,
+    isAdminLoginOpen,
+    isEarnKaroOpen,
+    isReferOpen,
+    isThanksCardOpen,
+    isProductModalOpen,
+    isExitConfirmOpen,
+    isThreeDotOpen,
+    isLoginModalOpen,
+  });
+  navSnapshotRef.current = {
+    activeView,
+    isCartOpen,
+    celebratedOrder,
+    isAdminLoginOpen,
+    isEarnKaroOpen,
+    isReferOpen,
+    isThanksCardOpen,
+    isProductModalOpen,
+    isExitConfirmOpen,
+    isThreeDotOpen,
+    isLoginModalOpen,
+  };
+
+  useEffect(() => {
     try {
       window.history.pushState({ hsRoot: true }, '', window.location.href);
     } catch {
@@ -119,30 +332,37 @@ export default function App() {
     }
 
     const handlePopState = () => {
-      setShowWelcomePopup(false);
-      if (isExitConfirmOpen) {
+      const snap = navSnapshotRef.current;
+
+      if (snap.isThreeDotOpen) {
+        setIsThreeDotOpen(false);
+      } else if (snap.isExitConfirmOpen) {
         setIsExitConfirmOpen(false);
-        return;
-      }
-      if (celebratedOrder) {
+      } else if (snap.isLoginModalOpen) {
+        setIsLoginModalOpen(false);
+        pendingPostLoginRef.current = null;
+      } else if (snap.isEarnKaroOpen) {
+        setIsEarnKaroOpen(false);
+      } else if (snap.celebratedOrder) {
         setCelebratedOrder(null);
-      } else if (isCartOpen) {
-        setIsCartOpen(false);
-        setBuyNowRequest(null);
-      } else if (isAdminLoginOpen) {
+      } else if (snap.isCartOpen) {
+        // Ask CartCheckoutDrawer to step back 1 wizard step (or close if at step 1)
+        window.dispatchEvent(new CustomEvent('homeshop:cart-back-step'));
+      } else if (snap.isAdminLoginOpen) {
         setIsAdminLoginOpen(false);
-      } else if (isReferOpen) {
+      } else if (snap.isReferOpen) {
         setIsReferOpen(false);
-      } else if (isThanksCardOpen) {
+      } else if (snap.isThanksCardOpen) {
         setIsThanksCardOpen(false);
-      } else if (isProductModalOpen) {
+      } else if (snap.isProductModalOpen) {
         window.dispatchEvent(new CustomEvent('homeshop:close-product-modal'));
         setIsProductModalOpen(false);
       } else if (viewHistoryRef.current.length > 1) {
         viewHistoryRef.current = viewHistoryRef.current.slice(0, -1);
-        const prevView = viewHistoryRef.current[viewHistoryRef.current.length - 1] || 'store';
+        const prevView =
+          viewHistoryRef.current[viewHistoryRef.current.length - 1] || 'store';
         setActiveView(prevView);
-      } else if (activeView !== 'store') {
+      } else if (snap.activeView !== 'store') {
         viewHistoryRef.current = ['store'];
         setActiveView('store');
       } else {
@@ -156,21 +376,23 @@ export default function App() {
       }
     };
 
-    window.addEventListener('popstate', handlePopState);
-    return () => window.removeEventListener('popstate', handlePopState);
-  }, [
-    isUserLoggedIn,
-    activeView,
-    isCartOpen,
-    celebratedOrder,
-    isAdminLoginOpen,
-    isReferOpen,
-    isThanksCardOpen,
-    isProductModalOpen,
-    isExitConfirmOpen,
-  ]);
+    const handlePushGuard = () => {
+      try {
+        window.history.pushState({ hsStep: Date.now() }, '', window.location.href);
+      } catch {
+        // ignore
+      }
+    };
 
-  // Sync changes to localStorage
+    window.addEventListener('popstate', handlePopState);
+    window.addEventListener('homeshop:push-back-guard', handlePushGuard);
+    return () => {
+      window.removeEventListener('popstate', handlePopState);
+      window.removeEventListener('homeshop:push-back-guard', handlePushGuard);
+    };
+  }, []);
+
+  // Persist changes to localStorage
   useEffect(() => {
     storage.saveUserAuth(isUserLoggedIn);
   }, [isUserLoggedIn]);
@@ -200,8 +422,8 @@ export default function App() {
   }, [adminSettings]);
 
   useEffect(() => {
-    storage.saveAdminAuth(isAdminAuthed && rememberAdmin);
-  }, [isAdminAuthed, rememberAdmin]);
+    storage.saveAdminAuth(isAdminAuthed && rememberAdmin && isAdminMobile);
+  }, [isAdminAuthed, rememberAdmin, isAdminMobile]);
 
   useEffect(() => {
     storage.savePartners(partners);
@@ -221,23 +443,102 @@ export default function App() {
     [orders, profile]
   );
 
+  const openBuyNowCheckout = (
+    productId: string,
+    quantity = 1,
+    selectedSize?: string,
+    selectedColor?: string
+  ) => {
+    setCart((prev) => {
+      const existing = prev.find((i) => i.productId === productId);
+      if (existing) {
+        return prev.map((i) =>
+          i.productId === productId
+            ? {
+                ...i,
+                quantity: Math.max(quantity, i.quantity),
+                selectedSize: selectedSize || i.selectedSize,
+                selectedColor: selectedColor || i.selectedColor,
+              }
+            : i
+        );
+      }
+      return [...prev, { productId, quantity, selectedSize, selectedColor }];
+    });
+    setBuyNowRequest({
+      productId,
+      quantity,
+      selectedSize,
+      selectedColor,
+      nonce: Date.now(),
+    });
+    try {
+      window.history.pushState({ hsCart: Date.now() }, '', window.location.href);
+    } catch {
+      // ignore
+    }
+    setIsCartOpen(true);
+  };
+
   const handleUserLoginComplete = (updatedProfile: UserProfile) => {
+    const allowedAdmin = isAdminPhoneMatch(updatedProfile.mobile);
+    if (!allowedAdmin) {
+      setIsAdminAuthed(false);
+      setRememberAdmin(false);
+    }
     setProfile(updatedProfile);
     setIsUserLoggedIn(true);
-    setActiveView('store');
-    viewHistoryRef.current = ['store'];
-    if (wasLoggedOut || initialProfileHasName()) {
-      setShowWelcomePopup(true);
-    }
+    setIsLoginModalOpen(false);
+    setLoginPromptMessage('');
     try {
       localStorage.removeItem('homeshop_exited_session_v1');
     } catch {
       // ignore
     }
     setWasLoggedOut(false);
-  };
 
-  const initialProfileHasName = () => Boolean(profile.fullName?.trim());
+    // Show "Ek baar sewa ka mauka" once on login
+    if (!sewaLoginShownRef.current) {
+      sewaLoginShownRef.current = true;
+      setSewaPopupKey((k) => k + 1);
+    }
+
+    const pending = pendingPostLoginRef.current;
+    pendingPostLoginRef.current = null;
+
+    if (pending?.type === 'buyNow') {
+      openBuyNowCheckout(
+        pending.productId,
+        pending.quantity,
+        pending.selectedSize,
+        pending.selectedColor
+      );
+      return;
+    }
+    if (pending?.type === 'openCartCheckout') {
+      setIsCartOpen(true);
+      return;
+    }
+    if (pending?.type === 'refer') {
+      setIsReferOpen(true);
+      return;
+    }
+    if (pending?.type === 'thanks') {
+      setIsThanksCardOpen(true);
+      return;
+    }
+    if (pending?.type === 'view') {
+      const target = pending.view;
+      if (target !== 'admin' || allowedAdmin) {
+        setActiveView(target);
+        viewHistoryRef.current = ['store', target];
+        return;
+      }
+    }
+
+    setActiveView('store');
+    viewHistoryRef.current = ['store'];
+  };
 
   const handleUserLogout = () => {
     try {
@@ -245,16 +546,26 @@ export default function App() {
     } catch {
       // ignore
     }
+    setIsThreeDotOpen(false);
     setWasLoggedOut(true);
-    setShowWelcomePopup(false);
     setIsExitConfirmOpen(false);
+    setIsEarnKaroOpen(false);
     setIsUserLoggedIn(false);
+    setIsAdminAuthed(false);
+    setRememberAdmin(false);
+    pendingPostLoginRef.current = null;
+    sewaLoginShownRef.current = false;
+    sewaOrderShownRef.current = false;
     setActiveView('store');
     viewHistoryRef.current = ['store'];
+    setLoginSessionNonce((n) => n + 1);
+    setLoginPromptMessage(
+      'Aap logout ho chuke hain — dobara login ke liye fresh OTP verify karein!'
+    );
+    setIsLoginModalOpen(true);
   };
 
   const handleToggleWishlist = (productId: string) => {
-    setShowWelcomePopup(false);
     setWishlistIds((prev) =>
       prev.includes(productId)
         ? prev.filter((id) => id !== productId)
@@ -268,7 +579,6 @@ export default function App() {
     selectedSize?: string,
     selectedColor?: string
   ) => {
-    setShowWelcomePopup(false);
     setCart((prev) => {
       const existing = prev.find((i) => i.productId === productId);
       if (existing) {
@@ -293,31 +603,21 @@ export default function App() {
     selectedSize?: string,
     selectedColor?: string
   ) => {
-    setShowWelcomePopup(false);
-    setCart((prev) => {
-      const existing = prev.find((i) => i.productId === productId);
-      if (existing) {
-        return prev.map((i) =>
-          i.productId === productId
-            ? {
-                ...i,
-                quantity: Math.max(quantity, i.quantity),
-                selectedSize: selectedSize || i.selectedSize,
-                selectedColor: selectedColor || i.selectedColor,
-              }
-            : i
-        );
-      }
-      return [...prev, { productId, quantity, selectedSize, selectedColor }];
-    });
-    setBuyNowRequest({
-      productId,
-      quantity,
-      selectedSize,
-      selectedColor,
-      nonce: Date.now(),
-    });
-    setIsCartOpen(true);
+    if (!isUserLoggedIn) {
+      handleAddToCart(productId, quantity, selectedSize, selectedColor);
+      requireLoginFor(
+        {
+          type: 'buyNow',
+          productId,
+          quantity,
+          selectedSize,
+          selectedColor,
+        },
+        'Is product ko order karne ke liye apna quick OTP Login complete karein — checkout turant khul jayega!'
+      );
+      return;
+    }
+    openBuyNowCheckout(productId, quantity, selectedSize, selectedColor);
   };
 
   const handleUpdateCartItem = (
@@ -370,20 +670,69 @@ export default function App() {
     setCart([]);
     setBuyNowRequest(null);
     setCelebratedOrder(orderWithReseller);
+
+    // Show "Ek baar sewa ka mauka" once after final Buy Now / Order placement, then never again
+    if (!sewaOrderShownRef.current) {
+      sewaOrderShownRef.current = true;
+      setSewaPopupKey((k) => k + 1);
+    }
+
+    // Push order to shared backend DB so Admin sees it across devices
+    void fetch('/api/orders', {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({ order: orderWithReseller }),
+    })
+      .then((r) => (r.ok ? r.json() : null))
+      .then((res: StoreSyncResponse | null) => {
+        if (res?.catalogVersion) {
+          catalogVersionRef.current = res.catalogVersion;
+        }
+      })
+      .catch(() => {
+        // ignore network hiccup
+      });
+  };
+
+  const handleEarnKaroDirectOrder = (order: Order) => {
+    const orderWithReseller: Order = {
+      ...order,
+      reseller_id: adminSettings.resellerId,
+    };
+    setOrders((prev) => [orderWithReseller, ...prev]);
+    setProducts((prev) =>
+      prev.map((prod) => {
+        const ordered = order.items.find((i) => i.productId === prod.id);
+        if (!ordered) return prod;
+        return {
+          ...prod,
+          stock_quantity: Math.max(0, prod.stock_quantity - ordered.quantity),
+        };
+      })
+    );
+
+    void fetch('/api/orders', {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({ order: orderWithReseller }),
+    })
+      .then((r) => (r.ok ? r.json() : null))
+      .then((res: StoreSyncResponse | null) => {
+        if (res?.catalogVersion) {
+          catalogVersionRef.current = res.catalogVersion;
+        }
+      })
+      .catch(() => {
+        // ignore
+      });
   };
 
   const handleSyncLatestItems = () => {
-    setShowWelcomePopup(false);
-    const freshProducts = storage.loadProducts();
-    const freshOrders = storage.loadOrders();
-    const freshSettings = storage.loadAdminSettings();
-    setProducts(freshProducts);
-    setOrders(freshOrders);
-    setAdminSettings(freshSettings);
+    void syncWithServer(true);
   };
 
   const handleOpenAdmin = () => {
-    setShowWelcomePopup(false);
+    if (!isAdminMobile) return;
     if (isAdminAuthed) {
       navigateWithHistory('admin');
     } else {
@@ -392,6 +741,7 @@ export default function App() {
   };
 
   const handleAdminLoginSuccess = (rememberSession: boolean) => {
+    if (!isAdminMobile) return;
     setRememberAdmin(rememberSession);
     setIsAdminAuthed(true);
     setIsAdminLoginOpen(false);
@@ -406,14 +756,54 @@ export default function App() {
 
   const handleAddProduct = (product: Product) => {
     setProducts((prev) => [product, ...prev]);
+    void fetch('/api/products', {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({ product }),
+    })
+      .then((r) => (r.ok ? r.json() : null))
+      .then((res: StoreSyncResponse | null) => {
+        if (res?.catalogVersion) {
+          catalogVersionRef.current = res.catalogVersion;
+        }
+      })
+      .catch(() => {
+        // ignore
+      });
   };
 
   const handleBulkAddProducts = (newItems: Product[]) => {
     setProducts((prev) => [...newItems, ...prev]);
+    void fetch('/api/products', {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({ products: newItems }),
+    })
+      .then((r) => (r.ok ? r.json() : null))
+      .then((res: StoreSyncResponse | null) => {
+        if (res?.catalogVersion) {
+          catalogVersionRef.current = res.catalogVersion;
+        }
+      })
+      .catch(() => {
+        // ignore
+      });
   };
 
   const handleDeleteProduct = (productId: string) => {
     setProducts((prev) => prev.filter((p) => p.id !== productId));
+    void fetch(`/api/products/${encodeURIComponent(productId)}`, {
+      method: 'DELETE',
+    })
+      .then((r) => (r.ok ? r.json() : null))
+      .then((res: StoreSyncResponse | null) => {
+        if (res?.catalogVersion) {
+          catalogVersionRef.current = res.catalogVersion;
+        }
+      })
+      .catch(() => {
+        // ignore
+      });
   };
 
   const handleUpdateOrderStatus = (orderId: string, status: OrderStatus) => {
@@ -422,6 +812,38 @@ export default function App() {
         o.id === orderId ? { ...o, status, is_new_for_admin: false } : o
       )
     );
+    void fetch(`/api/orders/${encodeURIComponent(orderId)}/status`, {
+      method: 'PATCH',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({ status }),
+    })
+      .then((r) => (r.ok ? r.json() : null))
+      .then((res: StoreSyncResponse | null) => {
+        if (res?.catalogVersion) {
+          catalogVersionRef.current = res.catalogVersion;
+        }
+      })
+      .catch(() => {
+        // ignore
+      });
+  };
+
+  const handleUpdateAdminSettings = (nextSettings: AdminSettings) => {
+    setAdminSettings(nextSettings);
+    void fetch('/api/admin-settings', {
+      method: 'PUT',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({ settings: nextSettings }),
+    })
+      .then((r) => (r.ok ? r.json() : null))
+      .then((res: StoreSyncResponse | null) => {
+        if (res?.catalogVersion) {
+          catalogVersionRef.current = res.catalogVersion;
+        }
+      })
+      .catch(() => {
+        // ignore
+      });
   };
 
   const handleSyncOrders = (
@@ -435,6 +857,7 @@ export default function App() {
       lastSyncedAt: syncedAt,
       knownOrderIds: knownIds,
     }));
+    void syncWithServer(true);
   };
 
   const handleCreatePartner = (partner: PartnerAccount) => {
@@ -449,25 +872,18 @@ export default function App() {
     }
   };
 
-  // Show Login-First Screen with Profile Picture before Storefront Products
-  if (!isUserLoggedIn) {
-    return (
-      <UserLoginScreen
-        initialProfile={profile}
-        onLoginComplete={handleUserLoginComplete}
-        wasLoggedOut={wasLoggedOut}
-      />
-    );
-  }
+  const visibleTrendingForModal = [...products]
+    .filter((item) => item.stock_quantity > 0)
+    .sort((a, b) => (b.reviews_count || 0) - (a.reviews_count || 0))
+    .slice(0, 6);
 
   return (
     <div className="min-h-screen w-full max-w-[100vw] overflow-x-clip flex flex-col text-slate-900">
       <Header
         activeView={activeView}
         onNavigate={(view) => {
-          if (view === 'admin' && !isAdminAuthed) {
-            setShowWelcomePopup(false);
-            setIsAdminLoginOpen(true);
+          if (view === 'admin') {
+            handleOpenAdmin();
             return;
           }
           navigateWithHistory(view);
@@ -477,27 +893,60 @@ export default function App() {
         wishlistCount={wishlistIds.length}
         availableThanksCards={thanksCardWallet.available}
         onOpenCart={() => {
-          setShowWelcomePopup(false);
+          setIsThreeDotOpen(false);
           setBuyNowRequest(null);
           setIsCartOpen(true);
         }}
         onOpenAdmin={handleOpenAdmin}
+        onOpenEarnKaro={
+          isAdminMobile && isAdminAuthed
+            ? () => {
+                setIsThreeDotOpen(false);
+                setIsEarnKaroOpen(true);
+              }
+            : undefined
+        }
+        showAdminButton={isAdminMobile}
         onOpenRefer={() => {
-          setShowWelcomePopup(false);
+          setIsThreeDotOpen(false);
+          if (!isUserLoggedIn) {
+            requireLoginFor(
+              { type: 'refer' },
+              'Refer & Earn ₹500 link pane ke liye OTP Login karein!'
+            );
+            return;
+          }
           setIsReferOpen(true);
         }}
         onOpenThanksCards={() => {
-          setShowWelcomePopup(false);
+          setIsThreeDotOpen(false);
+          if (!isUserLoggedIn) {
+            requireLoginFor(
+              { type: 'thanks' },
+              'Apna Thanks Card Wallet dekhne ke liye OTP Login karein!'
+            );
+            return;
+          }
           setIsThanksCardOpen(true);
         }}
         onSyncAll={handleSyncLatestItems}
-        isAdminAuthed={isAdminAuthed}
+        isSyncing={isSyncingCatalog}
+        isAdminAuthed={isAdminAuthed && isAdminMobile}
+        isUserLoggedIn={isUserLoggedIn}
+        onOpenLogin={() =>
+          requireLoginFor(
+            null,
+            'Fast order checkout, live tracking aur Thanks Cards pane ke liye OTP Login karein!'
+          )
+        }
         profile={profile}
-        showWelcomePopup={showWelcomePopup}
-        onDismissWelcomePopup={() => setShowWelcomePopup(false)}
+        onLogout={handleUserLogout}
+        isThreeDotOpen={isThreeDotOpen}
+        onToggleThreeDot={() => setIsThreeDotOpen((prev) => !prev)}
+        onCloseThreeDot={() => setIsThreeDotOpen(false)}
       />
 
-      <main className="flex-1 w-full max-w-7xl mx-auto px-2 sm:px-5 pt-[156px] sm:pt-[150px] lg:pt-[118px] min-w-0">
+      <main className="flex-1 w-full max-w-7xl mx-auto px-2 sm:px-5 pt-[174px] sm:pt-[176px] lg:pt-[150px] min-w-0">
         {activeView === 'store' && (
           <Storefront
             products={products}
@@ -507,11 +956,10 @@ export default function App() {
             onAddToCart={handleAddToCart}
             onBuyNow={handleBuyNow}
             onSyncLatestItems={handleSyncLatestItems}
-            onOpenAdmin={handleOpenAdmin}
+            onOpenAdmin={isAdminMobile ? handleOpenAdmin : undefined}
             onOpenPartners={() => navigateWithHistory('partners')}
             onProductModalOpenChange={(isOpen) => {
               setIsProductModalOpen(isOpen);
-              if (isOpen) setShowWelcomePopup(false);
             }}
           />
         )}
@@ -527,11 +975,10 @@ export default function App() {
             onSyncLatestItems={handleSyncLatestItems}
             wishlistOnly
             onBackToStore={() => navigateWithHistory('store')}
-            onOpenAdmin={handleOpenAdmin}
+            onOpenAdmin={isAdminMobile ? handleOpenAdmin : undefined}
             onOpenPartners={() => navigateWithHistory('partners')}
             onProductModalOpenChange={(isOpen) => {
               setIsProductModalOpen(isOpen);
-              if (isOpen) setShowWelcomePopup(false);
             }}
           />
         )}
@@ -572,7 +1019,7 @@ export default function App() {
           />
         )}
 
-        {activeView === 'admin' && isAdminAuthed && (
+        {activeView === 'admin' && isAdminMobile && isAdminAuthed && (
           <AdminPanel
             products={products}
             orders={orders}
@@ -584,7 +1031,7 @@ export default function App() {
             onUpdateOrderStatus={handleUpdateOrderStatus}
             onSyncOrders={handleSyncOrders}
             onSyncItems={handleSyncLatestItems}
-            onUpdateSettings={setAdminSettings}
+            onUpdateSettings={handleUpdateAdminSettings}
             onDeletePartner={handleDeletePartner}
             onLogout={handleAdminLogout}
             onBackToStore={() => navigateWithHistory('store')}
@@ -698,7 +1145,34 @@ export default function App() {
         onRemoveItem={handleRemoveCartItem}
         onPlaceOrder={handlePlaceOrder}
         onViewOrders={() => navigateWithHistory('orders')}
+        isUserLoggedIn={isUserLoggedIn}
+        onRequireLogin={() =>
+          requireLoginFor(
+            { type: 'openCartCheckout' },
+            'Order place karne ke liye pehle apna quick OTP Login complete karein!'
+          )
+        }
       />
+
+      {isLoginModalOpen && (
+        <UserLoginScreen
+          key={`login-session-${loginSessionNonce}`}
+          initialProfile={profile}
+          onLoginComplete={handleUserLoginComplete}
+          wasLoggedOut={wasLoggedOut}
+          trendingProducts={
+            visibleTrendingForModal.length > 0
+              ? visibleTrendingForModal
+              : products.slice(0, 6)
+          }
+          markupPercent={adminSettings.markupPercent}
+          promptMessage={loginPromptMessage}
+          onClose={() => {
+            setIsLoginModalOpen(false);
+            pendingPostLoginRef.current = null;
+          }}
+        />
+      )}
 
       <FireworksCongratulationModal
         order={celebratedOrder}
@@ -706,11 +1180,26 @@ export default function App() {
         onTrackOrder={() => navigateWithHistory('orders')}
       />
 
-      <AdminLoginModal
-        isOpen={isAdminLoginOpen}
-        onClose={() => setIsAdminLoginOpen(false)}
-        onSuccess={handleAdminLoginSuccess}
-      />
+      {isAdminMobile && (
+        <AdminLoginModal
+          isOpen={isAdminLoginOpen}
+          onClose={() => setIsAdminLoginOpen(false)}
+          onSuccess={handleAdminLoginSuccess}
+        />
+      )}
+
+      {isAdminMobile && isAdminAuthed && (
+        <EarnKaroModal
+          isOpen={isEarnKaroOpen}
+          onClose={() => setIsEarnKaroOpen(false)}
+          products={products}
+          orders={orders}
+          markupPercent={adminSettings.markupPercent}
+          onAddProduct={handleAddProduct}
+          onPlaceDirectOrder={handleEarnKaroDirectOrder}
+          onUpdateOrderStatus={handleUpdateOrderStatus}
+        />
+      )}
 
       <ReferAndEarnModal
         isOpen={isReferOpen}
@@ -731,7 +1220,7 @@ export default function App() {
       />
 
       <OfflineIndicator />
-      <HindiPromoPopup />
+      <HindiPromoPopup triggerKey={sewaPopupKey} />
 
       {/* Back Button App Exit Confirmation Modal */}
       {isExitConfirmOpen && (
@@ -750,7 +1239,7 @@ export default function App() {
                 Kya aap HomeShop se Exit karna chahte hain?
               </h2>
               <p className="text-xs font-medium text-slate-600 leading-relaxed">
-                15%–25% Extra Discount by This App aur Thanks Card offers abhi active hain!
+                25%–40% Extra Discount by This App aur Thanks Card offers abhi active hain!
               </p>
             </div>
             <div className="grid grid-cols-2 gap-2.5 pt-1">

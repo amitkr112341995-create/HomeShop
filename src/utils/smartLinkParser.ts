@@ -218,6 +218,15 @@ function extractColorsFromText(
   text: string,
   category: Exclude<ProductCategory, 'All'>
 ): string[] {
+  if (
+    category === 'Beauty' ||
+    category === 'Grocery' ||
+    /\b(medicine|tablet|capsule|syrup|ayurvedic|vitamin|supplement|serum|cream|lotion|shampoo|soap|perfume)\b/i.test(
+      text
+    )
+  ) {
+    return [];
+  }
   const colorKeywords = [
     'Black', 'Navy', 'Blue', 'Orange', 'Red', 'Pink', 'Rose',
     'Green', 'Emerald', 'Yellow', 'Gold', 'Silver', 'White',
@@ -225,7 +234,7 @@ function extractColorsFromText(
   ];
   const lower = text.toLowerCase();
   const matched = colorKeywords.filter((c) => lower.includes(c.toLowerCase()));
-  const defaults = getDefaultVariantsForCategory(category).colors;
+  const defaults = getDefaultVariantsForCategory(category, text).colors;
   const merged = Array.from(new Set([...matched, ...defaults]));
   return merged.slice(0, 4);
 }
@@ -357,7 +366,7 @@ export function parseSmartShareInput(rawInput: string): ParsedShareResult {
       ? Math.round(extractedPrice * 1.44)
       : null;
 
-  const prose = `${finalTitle} is carefully designed for everyday comfort, reliable performance, and modern styling in our ${detected.category} collection. Crafted with durable quality materials and neat finishing, it is available in ${sizes.join(', ')} size options and ${colors.join(', ')} colour tones. Ideal for regular wear, gifting, and daily household convenience with easy maintenance. Backed by 15%–25% Extra Discount by This App, Cash on Delivery, 7 Days Easy Return Policy, Superfast Refund, and 24x7 Customer Support.`;
+  const prose = `${finalTitle} is carefully designed for everyday comfort, reliable performance, and modern styling in our ${detected.category} collection. Crafted with durable quality materials and neat finishing, it is available in ${sizes.join(', ')} size options and ${colors.join(', ')} colour tones. Ideal for regular wear, gifting, and daily household convenience with easy maintenance. Backed by 25%–40% Extra Discount by This App, Cash on Delivery, 7 Days Easy Return Policy, Superfast Refund, and 24x7 Customer Support.`;
 
   return {
     title: finalTitle,

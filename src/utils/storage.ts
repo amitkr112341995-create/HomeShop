@@ -85,32 +85,18 @@ export function getDefaultVariantsForCategory(
     case 'Artificial':
       return {
         sizes,
-        colors: ['24K Gold Polish', 'Rose Gold', 'Kundan Ruby', 'Emerald'],
+        colors: ['24K Gold Polish', 'Rose Gold'],
       };
     case 'Grocery':
-      return {
-        sizes,
-        colors: ['Fresh Organic', 'Classic Pack'],
-      };
-    case 'Mobile & Laptops':
-      return {
-        sizes,
-        colors: ['Midnight Black', 'Titanium Silver', 'Sky Blue', 'Forest Green'],
-      };
-    case 'Electronics':
-      return {
-        sizes,
-        colors: ['Midnight Navy', 'Fiery Orange', 'Arctic White', 'Graphite'],
-      };
     case 'Beauty':
-      return {
-        sizes,
-        colors: ['Amber Glow', 'Vitamin Gold', 'Rose Tint', 'Pure Clear'],
-      };
+    case 'Electronics':
+    case 'Mobile & Laptops':
+    case 'Home & Kitchen':
+    case 'Daily Essentials':
     default:
       return {
         sizes,
-        colors: ['Royal Navy', 'Tangerine', 'Emerald Teal', 'Pearl White'],
+        colors: [],
       };
   }
 }
@@ -194,7 +180,7 @@ export function enrichProduct(product: Product): Product {
   const finalProse =
     cleanProse.length >= 110
       ? cleanProse
-      : `${cleanProse} Verified for comfortable fit and lasting durability with 15%–25% Extra Discount by This App, Cash on Delivery, 7 Days Easy Return Policy, Superfast Refund, and 24x7 Customer Support.`;
+      : `${cleanProse} Verified for comfortable fit and lasting durability with 25%–40% Extra Discount by This App, Cash on Delivery, 7 Days Easy Return Policy, Superfast Refund, and 24x7 Customer Support.`;
 
   return {
     ...product,

@@ -18,9 +18,11 @@ const POSITION_CLASSES: Record<CornerPosition, string> = {
   'top-left': 'top-20 left-4 sm:left-6',
 };
 
-const FIVE_MINUTES_MS = 300000;
+interface HindiPromoPopupProps {
+  triggerKey: number;
+}
 
-export const HindiPromoPopup: React.FC = () => {
+export const HindiPromoPopup: React.FC<HindiPromoPopupProps> = ({ triggerKey }) => {
   const [visible, setVisible] = useState(false);
   const [muted, setMuted] = useState(false);
   const mutedRef = useRef(false);
@@ -61,35 +63,27 @@ export const HindiPromoPopup: React.FC = () => {
   };
 
   useEffect(() => {
-    const showPopup = () => {
-      const candidates = CORNERS.filter((c) => c !== lastCornerRef.current);
-      const nextCorner = candidates[Math.floor(Math.random() * candidates.length)];
-      lastCornerRef.current = nextCorner;
-      setPosition(nextCorner);
-      setVisible(true);
-      playRequestChime();
+    if (triggerKey <= 0) return;
+    const candidates = CORNERS.filter((c) => c !== lastCornerRef.current);
+    const nextCorner = candidates[Math.floor(Math.random() * candidates.length)];
+    lastCornerRef.current = nextCorner;
+    setPosition(nextCorner);
+    setVisible(true);
+    playRequestChime();
 
-      if (hideTimerRef.current) {
-        window.clearTimeout(hideTimerRef.current);
-      }
-      hideTimerRef.current = window.setTimeout(() => {
-        setVisible(false);
-      }, 6500);
-    };
-
-    // Show immediately after user completes login and enters product storefront
-    const initialTimerId = window.setTimeout(showPopup, 650);
-    // Repeat once every 5 minutes (300,000 ms)
-    const intervalId = window.setInterval(showPopup, FIVE_MINUTES_MS);
+    if (hideTimerRef.current) {
+      window.clearTimeout(hideTimerRef.current);
+    }
+    hideTimerRef.current = window.setTimeout(() => {
+      setVisible(false);
+    }, 6500);
 
     return () => {
-      window.clearTimeout(initialTimerId);
-      window.clearInterval(intervalId);
       if (hideTimerRef.current) {
         window.clearTimeout(hideTimerRef.current);
       }
     };
-  }, []);
+  }, [triggerKey]);
 
   const handleClose = () => {
     setVisible(false);

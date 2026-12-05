@@ -1,5 +1,4 @@
 import React from 'react';
-import { motion } from 'motion/react';
 import { Sparkles } from 'lucide-react';
 
 interface ThanksCardStackIconProps {
@@ -13,12 +12,10 @@ export const ThanksCardStackIcon: React.FC<ThanksCardStackIconProps> = ({
   className = 'w-11 h-11',
 }) => {
   return (
-    <motion.svg
+    <svg
       viewBox="0 0 80 64"
-      className={className}
+      className={`${className} transition-transform duration-300 group-hover:-translate-y-0.5`}
       aria-hidden="true"
-      animate={{ y: [0, -1.5, 0], rotate: [0, -1.5, 1.5, 0] }}
-      transition={{ duration: 3.2, repeat: Infinity, ease: 'easeInOut' }}
     >
       <defs>
         <linearGradient id="noteTop" x1="0%" y1="0%" x2="100%" y2="100%">
@@ -87,7 +84,7 @@ export const ThanksCardStackIcon: React.FC<ThanksCardStackIconProps> = ({
         d="M70 6 L71.8 10.2 L76 12 L71.8 13.8 L70 18 L68.2 13.8 L64 12 L68.2 10.2 Z"
         fill="#facc15"
       />
-    </motion.svg>
+    </svg>
   );
 };
 
@@ -98,7 +95,7 @@ interface ThanksCardLogoOfferProps {
 }
 
 /**
- * Extra-bright, colorful, gently blinking Shop & Earn Thanks Card offer banner near logo.
+ * Extra-bright, colorful Shop & Earn Thanks Card offer banner near logo.
  */
 export const ThanksCardLogoOffer: React.FC<ThanksCardLogoOfferProps> = ({
   availableCards,
@@ -106,13 +103,11 @@ export const ThanksCardLogoOffer: React.FC<ThanksCardLogoOfferProps> = ({
   compact = false,
 }) => {
   return (
-    <motion.button
+    <button
       type="button"
       onClick={onClick}
       aria-label="Shop And Earn Money As Thanks Card Offer"
-      animate={{ opacity: [1, 0.86, 1], scale: [1, 1.015, 1] }}
-      transition={{ duration: 1.9, repeat: Infinity, ease: 'easeInOut' }}
-      className={`group flex items-center gap-2 rounded-xl bg-white/95 shadow-md shadow-rose-500/20 hover:brightness-105 transition-all cursor-pointer border-2 border-yellow-300 ring-1 ring-pink-400/50 min-w-0 ${
+      className={`group flex items-center gap-2 rounded-xl bg-white/95 shadow-md shadow-rose-500/20 hover:brightness-105 active:scale-[0.98] transition-all cursor-pointer border-2 border-yellow-300 ring-1 ring-pink-400/50 min-w-0 ${
         compact ? 'px-2.5 py-1' : 'px-3 py-1.5'
       }`}
     >
@@ -124,7 +119,7 @@ export const ThanksCardLogoOffer: React.FC<ThanksCardLogoOfferProps> = ({
           <span className="truncate bg-gradient-to-r from-orange-600 via-rose-600 to-emerald-600 bg-clip-text text-transparent">
             Shop And Earn Money As Thanks Card
           </span>
-          <Sparkles className="w-3 h-3 text-amber-500 shrink-0 animate-pulse" />
+          <Sparkles className="w-3 h-3 text-amber-500 shrink-0" />
         </p>
         <p className="text-[8px] sm:text-[9px] font-black truncate">
           <span className="text-indigo-700">₹100 = 10 Cards</span>{' '}
@@ -132,6 +127,6 @@ export const ThanksCardLogoOffer: React.FC<ThanksCardLogoOfferProps> = ({
           <span className="text-emerald-700">Wallet: {availableCards}</span>
         </p>
       </div>
-    </motion.button>
+    </button>
   );
 };

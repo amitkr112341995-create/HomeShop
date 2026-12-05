@@ -585,9 +585,208 @@ async function fetchRealProductPhotos(
   };
 }
 
+// Shared persistent multi-device store (products, orders, settings)
+const DATA_DIR = path.resolve(__dirname, 'data');
+const DB_FILE = path.join(DATA_DIR, 'homeshop-db.json');
+
+interface StoreDbShape {
+  catalogVersion: number;
+  products: Record<string, unknown>[];
+  orders: Record<string, unknown>[];
+  settings: Record<string, unknown> | null;
+}
+
+function loadStoreDb(): StoreDbShape {
+  try {
+    if (fs.existsSync(DB_FILE)) {
+      const raw = fs.readFileSync(DB_FILE, 'utf8');
+      const parsed = JSON.parse(raw) as Partial<StoreDbShape>;
+      return {
+        catalogVersion:
+          typeof parsed.catalogVersion === 'number' ? parsed.catalogVersion : Date.now(),
+        products: Array.isArray(parsed.products) ? parsed.products : [],
+        orders: Array.isArray(parsed.orders) ? parsed.orders : [],
+        settings: parsed.settings && typeof parsed.settings === 'object' ? parsed.settings : null,
+      };
+    }
+  } catch (err) {
+    console.warn('Could not read store DB file, initializing fresh:', err);
+  }
+  return {
+    catalogVersion: Date.now(),
+    products: [],
+    orders: [],
+    settings: null,
+  };
+}
+
+let storeDb: StoreDbShape = loadStoreDb();
+
+function saveStoreDb(): void {
+  try {
+    if (!fs.existsSync(DATA_DIR)) {
+      fs.mkdirSync(DATA_DIR, { recursive: true });
+    }
+    fs.writeFileSync(DB_FILE, JSON.stringify(storeDb), 'utf8');
+  } catch (err) {
+    console.warn('Failed to persist store DB:', err);
+  }
+}
+
+function bumpCatalogVersion(): void {
+  storeDb.catalogVersion = Math.max(Date.now(), storeDb.catalogVersion + 1);
+  saveStoreDb();
+}
+
 async function startServer() {
   const app = express();
-  app.use(express.json({ limit: '12mb' }));
+  app.use(express.json({ limit: '25mb' }));
+
+  // Live Multi-Device Catalog & Orders Sync Endpoint (no cache)
+  app.get('/api/store-sync', (req, res) => {
+    res.setHeader('Cache-Control', 'no-store, no-cache, must-revalidate, proxy-revalidate');
+    const since = Number(req.query.since || 0);
+    if (since > 0 && since === storeDb.catalogVersion) {
+      res.json({
+        ok: true,
+        unchanged: true,
+        catalogVersion: storeDb.catalogVersion,
+      });
+      return;
+    }
+    res.json({
+      ok: true,
+      unchanged: false,
+      catalogVersion: storeDb.catalogVersion,
+      products: storeDb.products,
+      orders: storeDb.orders,
+      settings: storeDb.settings,
+    });
+  });
+
+  // Publish single product or bulk XLS/CSV products to shared backend catalog
+  app.post('/api/products', (req, res) => {
+    const body = req.body as {
+      product?: Record<string, unknown>;
+      products?: Record<string, unknown>[];
+    };
+    const incoming: Record<string, unknown>[] = [];
+    if (body.product && typeof body.product === 'object') {
+      incoming.push(body.product);
+    }
+    if (Array.isArray(body.products)) {
+      for (const item of body.products) {
+        if (item && typeof item === 'object') incoming.push(item);
+      }
+    }
+    if (incoming.length === 0) {
+      res.status(400).json({ error: 'No valid products supplied.' });
+      return;
+    }
+
+    const existingIds = new Set(storeDb.products.map((p) => String(p.id || '')));
+    const mergedNew: Record<string, unknown>[] = [];
+    for (const item of incoming) {
+      const id = String(item.id || `prod-${Date.now()}-${Math.random().toString(36).slice(2, 6)}`);
+      if (!existingIds.has(id)) {
+        existingIds.add(id);
+        mergedNew.push({ ...item, id });
+      }
+    }
+    if (mergedNew.length > 0) {
+      storeDb.products = [...mergedNew, ...storeDb.products];
+      bumpCatalogVersion();
+    }
+    res.json({
+      ok: true,
+      addedCount: mergedNew.length,
+      catalogVersion: storeDb.catalogVersion,
+      products: storeDb.products,
+    });
+  });
+
+  app.delete('/api/products/:id', (req, res) => {
+    const targetId = String(req.params.id || '');
+    const before = storeDb.products.length;
+    storeDb.products = storeDb.products.filter((p) => String(p.id || '') !== targetId);
+    if (storeDb.products.length !== before) {
+      bumpCatalogVersion();
+    }
+    res.json({
+      ok: true,
+      catalogVersion: storeDb.catalogVersion,
+      products: storeDb.products,
+    });
+  });
+
+  app.post('/api/orders', (req, res) => {
+    const { order } = req.body as { order?: Record<string, unknown> };
+    if (!order || typeof order !== 'object') {
+      res.status(400).json({ error: 'Order payload required.' });
+      return;
+    }
+    const orderId = String(order.id || '');
+    if (!storeDb.orders.some((o) => String(o.id || '') === orderId)) {
+      storeDb.orders = [order, ...storeDb.orders];
+      const items = Array.isArray(order.items)
+        ? (order.items as Array<{ productId?: string; quantity?: number }>)
+        : [];
+      for (const item of items) {
+        if (!item.productId) continue;
+        storeDb.products = storeDb.products.map((p) => {
+          if (String(p.id || '') !== item.productId) return p;
+          const currentStock = Number(p.stock_quantity || 0);
+          return {
+            ...p,
+            stock_quantity: Math.max(0, currentStock - (Number(item.quantity) || 1)),
+          };
+        });
+      }
+      bumpCatalogVersion();
+    }
+    res.json({
+      ok: true,
+      catalogVersion: storeDb.catalogVersion,
+      order,
+    });
+  });
+
+  app.patch('/api/orders/:id/status', (req, res) => {
+    const targetId = String(req.params.id || '');
+    const { status } = req.body as { status?: string };
+    if (!status) {
+      res.status(400).json({ error: 'Status is required.' });
+      return;
+    }
+    let updated = false;
+    storeDb.orders = storeDb.orders.map((o) => {
+      if (String(o.id || '') !== targetId) return o;
+      updated = true;
+      return { ...o, status, is_new_for_admin: false };
+    });
+    if (updated) {
+      bumpCatalogVersion();
+    }
+    res.json({
+      ok: true,
+      catalogVersion: storeDb.catalogVersion,
+    });
+  });
+
+  app.put('/api/admin-settings', (req, res) => {
+    const { settings } = req.body as { settings?: Record<string, unknown> };
+    if (!settings || typeof settings !== 'object') {
+      res.status(400).json({ error: 'Settings payload required.' });
+      return;
+    }
+    storeDb.settings = settings;
+    bumpCatalogVersion();
+    res.json({
+      ok: true,
+      catalogVersion: storeDb.catalogVersion,
+      settings: storeDb.settings,
+    });
+  });
 
   // Sync product details (Title, Category, Sizes, Colors, Prose, Price, Discount, 4+ Real Photos)
   app.post('/api/sync-product', async (req, res) => {
@@ -1110,20 +1309,63 @@ async function startServer() {
           }
         }
       } catch {
+        // Try BigDataCloud reverse geocode next
+      }
+
+      try {
+        const controller = new AbortController();
+        const timer = setTimeout(() => controller.abort(), 4500);
+        const bdcResp = await fetch(
+          `https://api.bigdatacloud.net/data/reverse-geocode-client?latitude=${lat}&longitude=${lon}&localityLanguage=en`,
+          { signal: controller.signal }
+        );
+        clearTimeout(timer);
+        if (bdcResp.ok) {
+          const bdc = (await bdcResp.json()) as {
+            city?: string;
+            locality?: string;
+            principalSubdivision?: string;
+            postcode?: string;
+          };
+          const city = bdc.city || bdc.locality || '';
+          const state = bdc.principalSubdivision || '';
+          const label = [city, state].filter(Boolean).join(', ');
+          if (label) {
+            res.json({
+              ok: true,
+              source: 'gps-reverse',
+              location: label,
+              city,
+              district: city,
+              state,
+              pincode: bdc.postcode || '',
+            });
+            return;
+          }
+        }
+      } catch {
         // Fall through to IP geolocation
       }
     }
 
-    // IP-based fallback using client IP header if present
-    const forwarded = String(req.headers['x-forwarded-for'] || '').split(',')[0].trim();
-    const ipParam =
-      forwarded && forwarded !== '127.0.0.1' && forwarded !== '::1'
-        ? encodeURIComponent(forwarded)
-        : '';
+    // IP-based fallback using real forwarded client IP headers
+    const rawForwarded =
+      String(req.headers['cf-connecting-ip'] || '') ||
+      String(req.headers['x-real-ip'] || '') ||
+      String(req.headers['x-forwarded-for'] || '').split(',')[0] ||
+      '';
+    const cleanIp = rawForwarded.replace(/^::ffff:/, '').trim();
+    const isPrivateIp =
+      !cleanIp ||
+      cleanIp === '127.0.0.1' ||
+      cleanIp === '::1' ||
+      /^10\.|^192\.168\.|^172\.(1[6-9]|2\d|3[01])\./.test(cleanIp);
+    const ipParam = !isPrivateIp ? encodeURIComponent(cleanIp) : '';
 
     const providers = [
       ipParam ? `https://ipwho.is/${ipParam}` : 'https://ipwho.is/',
       ipParam ? `https://ipapi.co/${ipParam}/json/` : 'https://ipapi.co/json/',
+      ipParam ? `https://freeipapi.com/api/json/${ipParam}` : 'https://freeipapi.com/api/json',
     ];
 
     for (const url of providers) {
@@ -1139,13 +1381,15 @@ async function startServer() {
         const data = (await resp.json()) as {
           success?: boolean;
           city?: string;
+          cityName?: string;
           region?: string;
           regionName?: string;
           postal?: string;
           zip?: string;
+          zipCode?: string;
         };
         if (data.success === false) continue;
-        const city = data.city || '';
+        const city = data.city || data.cityName || '';
         const state = data.region || data.regionName || '';
         const label = [city, state].filter(Boolean).join(', ');
         if (label) {
@@ -1156,7 +1400,7 @@ async function startServer() {
             city,
             district: city,
             state,
-            pincode: data.postal || data.zip || '',
+            pincode: data.postal || data.zip || (data.zipCode && data.zipCode !== '-' ? data.zipCode : '') || '',
           });
           return;
         }
@@ -1168,21 +1412,30 @@ async function startServer() {
     res.json({
       ok: true,
       source: 'default-india',
-      location: 'Darbhanga, Bihar',
-      city: 'Darbhanga',
-      district: 'Darbhanga',
-      state: 'Bihar',
-      pincode: '846004',
+      location: '',
+      city: '',
+      district: '',
+      state: '',
+      pincode: '',
     });
   });
 
   const isProd = process.env.NODE_ENV === 'production';
-  if (!isProd) {
-    const vite = await createViteServer({
-      server: { middlewareMode: true, hmr: false, ws: false },
-      appType: 'spa',
-    });
 
+  const argPortIndex = process.argv.findIndex((a) => a === '--port');
+  const cliPort =
+    argPortIndex >= 0 && process.argv[argPortIndex + 1]
+      ? Number(process.argv[argPortIndex + 1])
+      : Number(process.argv.find((a) => a.startsWith('--port='))?.split('=')[1]);
+  const envPort = Number(process.env.PORT);
+  const nginxPort = Number(process.env.NGINX_PORT);
+  const defaultAppPort = Number(process.env.DEFAULT_APP_PORT) || 3000;
+  const PORT =
+    (Number.isFinite(cliPort) && cliPort > 0 ? cliPort : 0) ||
+    (Number.isFinite(envPort) && envPort > 0 && envPort !== nginxPort ? envPort : 0) ||
+    defaultAppPort;
+
+  if (!isProd) {
     // HMR is disabled in AI Studio: serve Vite's CSS & hot-context helpers without opening a WebSocket
     app.get('/@vite/client', (_req, res) => {
       res.type('application/javascript').send(`
@@ -1231,7 +1484,20 @@ export function injectQuery(url, queryToInject) {
 `);
     });
 
-    app.use(vite.middlewares);
+    const vitePromise = createViteServer({
+      server: { middlewareMode: true, hmr: false, ws: false },
+      appType: 'spa',
+    });
+
+    vitePromise.catch((err) => {
+      console.error('Vite dev middleware failed to initialize:', err);
+    });
+
+    app.use((req, res, next) => {
+      vitePromise
+        .then((vite) => vite.middlewares(req, res, next))
+        .catch(next);
+    });
   } else {
     const distPath = path.resolve(__dirname, 'dist');
     app.use(express.static(distPath));
@@ -1245,10 +1511,17 @@ export function injectQuery(url, queryToInject) {
     });
   }
 
-  const PORT = Number(process.env.PORT) || 3000;
-  app.listen(PORT, '0.0.0.0', () => {
+  const server = app.listen(PORT, '0.0.0.0', () => {
     console.log(`HomeShop full-stack server running on http://0.0.0.0:${PORT}`);
+  });
+
+  server.on('error', (err) => {
+    console.error(`Failed to bind server on port ${PORT}:`, err);
+    process.exit(1);
   });
 }
 
-startServer();
+startServer().catch((err) => {
+  console.error('Fatal server startup error:', err);
+  process.exit(1);
+});

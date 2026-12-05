@@ -144,6 +144,7 @@ export const AdminPanel: React.FC<AdminPanelProps> = ({
   onBackToStore,
 }) => {
   const [activeTab, setActiveTab] = useState<AdminTab>('quick-add');
+  const [uploadMode, setUploadMode] = useState<'auto-link' | 'manual'>('auto-link');
 
   // 1-Click Quick Add + Smart Suggestions State
   const [title, setTitle] = useState('');
@@ -479,7 +480,7 @@ export const AdminPanel: React.FC<AdminPanelProps> = ({
     );
     const cleanFinalProse = stripExternalStoreNames(
       description.trim() ||
-        `${cleanTitle} — Curated ${category} essential with verified quality finish, multiple size/colour options, and 15%–25% Extra Discount by This App.`
+        `${cleanTitle} — Curated ${category} essential with verified quality finish, multiple size/colour options, and 25%–40% Extra Discount by This App.`
     );
 
     const newProduct: Product = {
@@ -649,19 +650,28 @@ export const AdminPanel: React.FC<AdminPanelProps> = ({
     const validRows = parsedRows.filter((r) => r.status === 'valid');
     if (validRows.length === 0) return;
 
-    const newProducts: Product[] = validRows.map((row, idx) => ({
-      id: `prod-bulk-${Date.now()}-${idx}`,
-      title: row.title,
-      category: row.category,
-      image_url: row.image_url,
-      supplier_base_price: row.supplier_base_price,
-      product_link: row.product_link,
-      stock_quantity: row.stock_quantity,
-      rating: 4.7,
-      reviews_count: 12,
-      description: `${row.title} — Bulk-synced ${row.category} product with verified supplier pricing.`,
-      created_at: new Date().toISOString(),
-    }));
+    const newProducts: Product[] = validRows.map((row, idx) => {
+      const cleanT = stripExternalStoreNames(row.title);
+      const imgs = ensureFourProductImages(row.image_url);
+      const prose = `${cleanT} — Bulk-synced ${row.category} product with verified quality & 25%–40% Extra Discount by This App.`;
+      return {
+        id: `prod-bulk-${Date.now()}-${idx}`,
+        title: cleanT,
+        category: row.category,
+        image_url: imgs[0],
+        images: imgs,
+        sizes: getSmartSizeOptionsForProduct(row.category, cleanT),
+        colors: ['Royal Navy', 'Sunset Orange', 'Black'],
+        prose,
+        supplier_base_price: row.supplier_base_price,
+        product_link: row.product_link,
+        stock_quantity: row.stock_quantity,
+        rating: 4.7,
+        reviews_count: 12,
+        description: prose,
+        created_at: new Date().toISOString(),
+      };
+    });
 
     onBulkAddProducts(newProducts);
     setBulkMessage(
@@ -801,7 +811,7 @@ export const AdminPanel: React.FC<AdminPanelProps> = ({
             {settings.resellerStoreName} — Command Center
           </h1>
           <p className="text-xs sm:text-sm text-white/75">
-            Retail Markup: +{settings.markupPercent}% · Customer Storefront Discount: 15%–25% Extra by This App
+            Retail Markup: +{settings.markupPercent}% · Customer Storefront Discount: 25%–40% Extra by This App
           </p>
         </div>
 
@@ -902,17 +912,81 @@ export const AdminPanel: React.FC<AdminPanelProps> = ({
           >
             <div>
               <h2 className="text-lg font-bold text-navy-900">
-                1-Click Quick Product Add Shortcut
+                Upload Product to HomeShop
               </h2>
               <p className="text-xs text-slate-500 mt-0.5">
-                Paste any URL or share text from 50+ shopping apps to auto-fill title, price, category, and source link.
+                Choose between Auto Upload by Link Paste OR Manual Upload Product.
               </p>
             </div>
 
-            <SmartPasteBox
-              onAutoFill={handleSmartAutoFillResult}
-              onResetForm={resetQuickAddForm}
-            />
+            {/* Separate Auto Upload by Link Paste & Manual Upload Product Mode Buttons */}
+            <div className="grid grid-cols-1 sm:grid-cols-2 gap-2.5">
+              <button
+                type="button"
+                onClick={() => setUploadMode('auto-link')}
+                className={`p-3 rounded-2xl border-2 text-left flex items-center gap-2.5 transition-all cursor-pointer ${
+                  uploadMode === 'auto-link'
+                    ? 'border-orange-500 bg-gradient-to-r from-orange-50 to-amber-50 shadow-sm'
+                    : 'border-slate-200 bg-white hover:border-orange-300'
+                }`}
+              >
+                <div
+                  className={`w-9 h-9 rounded-xl flex items-center justify-center shrink-0 ${
+                    uploadMode === 'auto-link'
+                      ? 'bg-orange-500 text-white'
+                      : 'bg-orange-100 text-orange-600'
+                  }`}
+                >
+                  <ClipboardPaste className="w-4.5 h-4.5" />
+                </div>
+                <div className="min-w-0">
+                  <p className="text-xs sm:text-sm font-black text-navy-900">
+                    Auto Upload by Link Paste
+                  </p>
+                  <p className="text-[10.5px] font-semibold text-slate-500 truncate">
+                    Paste product URL / share text to auto-fill
+                  </p>
+                </div>
+              </button>
+
+              <button
+                type="button"
+                onClick={() => {
+                  setUploadMode('manual');
+                  resetQuickAddForm();
+                }}
+                className={`p-3 rounded-2xl border-2 text-left flex items-center gap-2.5 transition-all cursor-pointer ${
+                  uploadMode === 'manual'
+                    ? 'border-navy-900 bg-gradient-to-r from-indigo-50 to-sky-50 shadow-sm'
+                    : 'border-slate-200 bg-white hover:border-indigo-300'
+                }`}
+              >
+                <div
+                  className={`w-9 h-9 rounded-xl flex items-center justify-center shrink-0 ${
+                    uploadMode === 'manual'
+                      ? 'bg-navy-900 text-white'
+                      : 'bg-indigo-100 text-navy-900'
+                  }`}
+                >
+                  <Upload className="w-4.5 h-4.5" />
+                </div>
+                <div className="min-w-0">
+                  <p className="text-xs sm:text-sm font-black text-navy-900">
+                    Manual Upload Product
+                  </p>
+                  <p className="text-[10.5px] font-semibold text-slate-500 truncate">
+                    Upload photo first + manual fill / AI assist
+                  </p>
+                </div>
+              </button>
+            </div>
+
+            {uploadMode === 'auto-link' && (
+              <SmartPasteBox
+                onAutoFill={handleSmartAutoFillResult}
+                onResetForm={resetQuickAddForm}
+              />
+            )}
 
             {/* STEP 1 FOR MANUAL UPLOAD: Image Upload First -> AI Auto-Fills Title & Deep Description */}
             <div className="p-4 rounded-2xl bg-indigo-50/50 border border-indigo-200 space-y-2.5">
@@ -1223,9 +1297,11 @@ export const AdminPanel: React.FC<AdminPanelProps> = ({
 
             <button
               type="submit"
-              className="w-full h-12 rounded-xl bg-orange-500 hover:bg-orange-600 text-white font-bold text-sm shadow-sm transition-colors cursor-pointer"
+              className="w-full h-12 rounded-xl bg-gradient-to-r from-orange-500 to-rose-500 hover:brightness-110 text-white font-extrabold text-sm shadow-sm transition-all cursor-pointer"
             >
-              Publish to Store Now
+              {uploadMode === 'manual'
+                ? 'Manual Upload & Publish Product Now'
+                : 'Publish Auto-Filled Product Now'}
             </button>
           </form>
 

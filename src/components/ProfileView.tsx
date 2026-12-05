@@ -5,8 +5,10 @@ import {
   Check,
   CheckCircle2,
   Copy,
+  Loader2,
   LogOut,
   MapPin,
+  Navigation,
   Package,
   Plus,
   ShieldCheck,
@@ -15,6 +17,7 @@ import {
   Wallet,
 } from 'lucide-react';
 import { DeliveryAddress, UserProfile } from '../types';
+import { detectCurrentLocation } from '../utils/locationSync';
 import { maskAccountNumber, maskUpiId } from '../utils/pricing';
 import { ThanksCardStackIcon } from './ThanksCardVisual';
 
@@ -66,6 +69,24 @@ export const ProfileView: React.FC<ProfileViewProps> = ({
   const [addrCity, setAddrCity] = useState('');
   const [addrState, setAddrState] = useState('');
   const [addrPincode, setAddrPincode] = useState('');
+  const [syncingAddrLoc, setSyncingAddrLoc] = useState(false);
+
+  const handleAutoSyncProfileAddress = async () => {
+    setSyncingAddrLoc(true);
+    const detected = await detectCurrentLocation();
+    if (detected) {
+      if (detected.city) setAddrCity(detected.city);
+      if (detected.district || detected.city) {
+        setAddrDistrict(detected.district || detected.city);
+      }
+      if (detected.state) setAddrState(detected.state);
+      if (detected.pincode) setAddrPincode(detected.pincode);
+      if (detected.streetHint && !addrStreet.trim()) {
+        setAddrStreet(detected.streetHint);
+      }
+    }
+    setSyncingAddrLoc(false);
+  };
 
   // Bank Account Form
   const [holderName, setHolderName] = useState(
@@ -422,6 +443,24 @@ export const ProfileView: React.FC<ProfileViewProps> = ({
                 onSubmit={handleAddAddress}
                 className="p-4 rounded-xl bg-slate-50 border border-slate-200 space-y-3"
               >
+                <div className="flex items-center justify-between gap-2">
+                  <span className="text-[11px] font-extrabold text-navy-900">
+                    New Delivery Address
+                  </span>
+                  <button
+                    type="button"
+                    disabled={syncingAddrLoc}
+                    onClick={() => void handleAutoSyncProfileAddress()}
+                    className="px-2.5 py-1 rounded-lg bg-emerald-600 hover:bg-emerald-700 text-white text-[10.5px] font-bold flex items-center gap-1 cursor-pointer disabled:opacity-60"
+                  >
+                    {syncingAddrLoc ? (
+                      <Loader2 className="w-3 h-3 animate-spin" />
+                    ) : (
+                      <Navigation className="w-3 h-3" />
+                    )}
+                    <span>{syncingAddrLoc ? 'Syncing...' : 'Auto-Sync Current Location'}</span>
+                  </button>
+                </div>
                 <div className="grid grid-cols-2 gap-2.5">
                   <input
                     type="text"
